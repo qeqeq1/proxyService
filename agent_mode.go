@@ -60,6 +60,8 @@ type agentUpdate struct {
 
 // agentPollResponse 是 controller 的回复：任务、心跳、升级指令三者之一。
 type agentPollResponse struct {
+	// Disabled 表示 controller 当前不派发任务，agent 收到后按心跳处理即可。
+	Disabled  bool       `json:"disabled,omitempty"`
 	Heartbeat bool         `json:"heartbeat,omitempty"`
 	Task      *agentTask   `json:"task,omitempty"`
 	Update    *agentUpdate `json:"update,omitempty"`
@@ -174,6 +176,13 @@ func (s *proxyServer) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 	// 版本不一致就下发升级指令。没有配置目标版本时什么都不做。
 	if update := s.agentUpdateFor(request.Version); update != nil {
 		writeJSON(w, http.StatusOK, agentPollResponse{Update: update})
+		return
+	}
+
+	// 多出口开关关闭时节点照常上线（后台能看到它），但不领任务。
+	// 这样开关可以在后台随时打开，agent 不需要重启或重新注册。
+	if !s.multiExit.Load() {
+		writeJSON(w, http.StatusOK, agentPollResponse{Heartbeat: true, Disabled: true})
 		return
 	}
 

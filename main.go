@@ -100,6 +100,11 @@ type proxyServer struct {
 	config    *configStore
 	system    *systemSampler
 	// 由 controller 自己托管的 agent 升级包。
+	// multiExit 决定是否把上游请求交给出口节点。
+	//
+	// 节点表始终存在、路由始终注册：开关只在派发处判断，所以后台可以热切换，
+	// agent 也可以先上线待命。关闭时 agent 的 poll 返回 disabled，不会领到任务。
+	multiExit    atomic.Bool
 	updateMu     sync.Mutex
 	lastUpdate   cachedUpdate
 	artifactMu   sync.RWMutex
@@ -402,10 +407,8 @@ func main() {
 	go server.checkpointLoop(ctx)
 	go server.system.loop(ctx.Done())
 
-	if strings.EqualFold(*agentMode, "controller") {
-		if *nodeToken == "" {
-			log.Fatal("controller 模式需要 --node-token（agent 与 controller 共用的注册令牌）")
-		}
+	// 节点表与 agent 路由始终启用：是否派发由 multiExit 开关决定，可在后台改。
+	{
 		server.nodes = newNodeRegistry()
 		server.agentToken = *nodeToken
 		server.nodeTokens = parseNodeTokens(*nodeTokens)
@@ -433,6 +436,14 @@ func main() {
 			log.Printf("warning: 加载托管 agent 包失败: %v", err)
 		}
 
+		// 初始值：命令行 --agent-mode=controller 视为启用；否则读配置库。
+		enabled := strings.EqualFold(*agentMode, "controller") || config.settingBool("multi_exit_enabled", false)
+		server.multiExit.Store(enabled)
+		if enabled && server.agentToken == "" && len(server.nodeTokens) == 0 {
+			log.Printf("warning: 已启用多出口，但没有配置 --node-token 或 --node-tokens，agent 无法注册")
+		}
+		log.Printf("[nodes] 多出口派发: %v", enabled)
+
 		go func() {
 			ticker := time.NewTicker(30 * time.Second)
 			defer ticker.Stop()
@@ -454,12 +465,10 @@ func main() {
 	mux.HandleFunc("/__proxy__/session", server.handleSession)
 	mux.HandleFunc("/__proxy__/request", server.handleRequest)
 	server.registerAdminRoutes(mux)
-	if server.nodes != nil {
-		mux.HandleFunc("/__agent__/poll", server.handleAgentPoll)
-		mux.HandleFunc("/__agent__/result", server.handleAgentResult)
-		mux.HandleFunc("/__agent__/started", server.handleAgentStarted)
-		mux.HandleFunc("/__agent__/artifact", server.handleAgentArtifact)
-	}
+	mux.HandleFunc("/__agent__/poll", server.handleAgentPoll)
+	mux.HandleFunc("/__agent__/result", server.handleAgentResult)
+	mux.HandleFunc("/__agent__/started", server.handleAgentStarted)
+	mux.HandleFunc("/__agent__/artifact", server.handleAgentArtifact)
 
 	address := fmt.Sprintf("%s:%d", *host, *port)
 	stats := store.stats()
@@ -1132,7 +1141,7 @@ func (s *proxySession) send(method string, targetURL *url.URL, headers map[strin
 		return nil, err
 	}
 	// 多出口模式：有可用节点就交给它执行，本机不再直连上游。
-	if s.owner != nil && s.owner.nodes != nil {
+	if s.owner != nil && s.owner.multiExit.Load() && s.owner.nodes != nil {
 		if node := s.owner.nodes.Pick(s.id); node != nil {
 			return s.owner.sendViaNode(context.Background(), s, method, targetURL, headers, bodyBytes, followRedirects)
 		}

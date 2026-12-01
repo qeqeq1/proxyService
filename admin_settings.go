@@ -13,6 +13,8 @@ import (
 // 仍然留在命令行/env 里。
 type settingsPayload struct {
 	PublicURL string `json:"publicUrl"`
+	// MultiExit 控制是否把上游请求交给出口节点，保存后立即生效。
+	MultiExit bool `json:"multiExit"`
 	// 只读展示，来自启动参数。
 	ReadOnly struct {
 		SessionTTL    string `json:"sessionTtl"`
@@ -35,30 +37,55 @@ func (s *proxyServer) handleAdminSettings(w http.ResponseWriter, r *http.Request
 
 	if r.Method == http.MethodPost {
 		var request struct {
-			PublicURL string `json:"publicUrl"`
+			// 都用指针：区分「没有这个字段」和「显式清空 / 关闭」，
+			// 否则只改开关的一次保存会把公开地址清空。
+			PublicURL *string `json:"publicUrl"`
+			MultiExit *bool   `json:"multiExit"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8*1024)).Decode(&request); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求体不是合法 JSON"})
 			return
 		}
 
-		value := strings.TrimSpace(request.PublicURL)
-		if value != "" {
-			parsed, err := url.Parse(value)
-			if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "需要一个完整的 http(s) 地址，例如 https://proxy.example.com"})
+		if request.PublicURL != nil {
+			value := strings.TrimSpace(*request.PublicURL)
+			if value != "" {
+				parsed, err := url.Parse(value)
+				if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "需要一个完整的 http(s) 地址，例如 https://proxy.example.com"})
+					return
+				}
+				value = strings.TrimRight(value, "/")
+			}
+			if err := s.config.setSetting("public_url", value); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 				return
 			}
-			value = strings.TrimRight(value, "/")
+			writeAuditTrail("settings_update", s.adminUser, "public_url="+value)
 		}
-		if err := s.config.setSetting("public_url", value); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
+
+		if request.MultiExit != nil {
+			enabled := *request.MultiExit
+			if enabled && s.agentToken == "" && len(s.nodeTokens) == 0 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{
+					"error": "没有配置节点令牌，先设置 --node-token 或 --node-tokens 再启用",
+				})
+				return
+			}
+			if err := s.config.setSetting("multi_exit_enabled", boolText(enabled)); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			// 内存开关立即生效：下一个请求就按新状态派发，不需要重启。
+			s.multiExit.Store(enabled)
+			writeAuditTrail("settings_update", s.adminUser, "multi_exit="+boolText(enabled))
 		}
-		writeAuditTrail("settings_update", s.adminUser, "public_url="+value)
 	}
 
-	payload := settingsPayload{PublicURL: s.config.setting("public_url", "")}
+	payload := settingsPayload{
+		PublicURL: s.config.setting("public_url", ""),
+		MultiExit: s.multiExit.Load(),
+	}
 	payload.ReadOnly.SessionTTL = s.sessionTTL.String()
 	payload.ReadOnly.CredentialTTL = s.credentialTTL.String()
 	payload.ReadOnly.ConfigPath = s.config.path
@@ -109,4 +136,12 @@ func (s *proxyServer) handleAdminSystem(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, s.system.snapshot())
+}
+
+// boolText 把布尔写成配置库里的稳定文本。
+func boolText(value bool) string {
+	if value {
+		return "1"
+	}
+	return "0"
 }

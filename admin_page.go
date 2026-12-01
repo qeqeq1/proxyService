@@ -292,6 +292,15 @@ const adminPageHTML = `<!DOCTYPE html>
               <button class="btn btn-primary" onclick="saveSettings()">保存</button>
             </div>
             <div class="form-text text-secondary mb-3" id="settingHint"></div>
+
+            <div class="form-check form-switch mb-1">
+              <input class="form-check-input" type="checkbox" id="settingMultiExit" onchange="saveMultiExit()">
+              <label class="form-check-label" for="settingMultiExit">多出口派发</label>
+            </div>
+            <div class="form-text text-secondary mb-3" id="multiExitHint">
+              关闭时所有请求由本机直连。打开后按节点负载分派，保存立即生效，不需要重启。
+            </div>
+
             <div class="row g-2 text-secondary small mb-3" id="settingReadOnly"></div>
 
             <hr>
@@ -703,6 +712,8 @@ async function applyUpdate(target) {
 function renderSettings(data) {
   data = data || {};
   document.getElementById("settingPublicUrl").value = data.publicUrl || "";
+  const multiExit = document.getElementById("settingMultiExit");
+  multiExit.checked = !!data.multiExit;
   const ro = data.readOnly || {};
   document.getElementById("settingReadOnly").innerHTML =
     '<div class="col-md-3">会话 TTL：' + esc(ro.sessionTtl || "-") + "</div>" +
@@ -729,6 +740,26 @@ async function saveCredentials() {
   if (!response.ok) { hint.textContent = result.error || "更新失败"; return; }
   hint.textContent = result.message || "已更新，请重新登录";
   setTimeout(function () { location.href = "/__admin__/login"; }, 1200);
+}
+
+async function saveMultiExit() {
+  const toggle = document.getElementById("settingMultiExit");
+  const hint = document.getElementById("multiExitHint");
+  const response = await fetch("/__admin__/api/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ multiExit: toggle.checked })
+  });
+  const result = await response.json();
+  if (!response.ok) {
+    hint.textContent = result.error || "保存失败";
+    toggle.checked = !toggle.checked;
+    return;
+  }
+  hint.textContent = toggle.checked
+    ? "已开启，请求将按节点负载分派。"
+    : "已关闭，请求全部由本机直连。";
+  load();
 }
 
 async function saveSettings() {

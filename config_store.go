@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"strings"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -109,6 +110,20 @@ func (c *configStore) setSetting(key, value string) error {
 		key, value, time.Now().Format("2006-01-02 15:04:05"),
 	)
 	return err
+}
+
+// settingBool 把 "1" / "true" / "on" 视为真，其余一律假。
+func (c *configStore) settingBool(key string, fallback bool) bool {
+	raw := strings.ToLower(strings.TrimSpace(c.setting(key, "")))
+	if raw == "" {
+		return fallback
+	}
+	switch raw {
+	case "1", "true", "on", "yes":
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *configStore) settingInt(key string, fallback int) int {
