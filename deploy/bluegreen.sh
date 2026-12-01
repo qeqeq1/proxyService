@@ -52,6 +52,20 @@ fail() { echo "错误：$*" >&2; exit 1; }
 # 两个库都是 WAL 模式，只复制主文件会丢掉还没 checkpoint 的事务。
 # 优先用 sqlite3 的在线备份（一致性快照），没有 sqlite3 时连 -wal 一起复制，
 # 新实例打开时会重放日志。
+# fix_db_owner 把主库与 WAL/SHM 的属主都改成服务用户。
+#
+# cp 出来的 -wal 属主是 root，进程写不进去，SQLite 报 unable to open database file；
+# 这一步漏了就是这个现象。
+fix_db_owner() {
+	local base="$1"
+	for suffix in "" "-wal" "-shm"; do
+		if [ -e "${base}${suffix}" ]; then
+			chown "${RUN_USER}:${RUN_USER}" "${base}${suffix}"
+			chmod 0600 "${base}${suffix}"
+		fi
+	done
+}
+
 copy_sqlite() {
 	local src="$1" dst="$2"
 	if command -v sqlite3 >/dev/null 2>&1; then
@@ -112,8 +126,7 @@ chmod 0600 "${NEW_STATE}/proxy-sessions.db"
 # 后台白名单条目、节点目录都在 config.db 里，旧实例是 JSON 时代的产物时可能不存在。
 if [ -f "${OLD_STATE}/config.db" ]; then
 	copy_sqlite "${OLD_STATE}/config.db" "${NEW_STATE}/config.db"
-	chown "${RUN_USER}:${RUN_USER}" "${NEW_STATE}/config.db"
-	chmod 0600 "${NEW_STATE}/config.db"
+	fix_db_owner "${NEW_STATE}/config.db"
 	log "    已带过后台配置（白名单条目、节点目录）"
 else
 	log "    旧实例没有 config.db，新实例从命令行白名单开始"
