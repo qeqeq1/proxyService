@@ -98,6 +98,7 @@ type proxyServer struct {
 	publicURL string
 	freezes   *freezeArchive
 	config    *configStore
+	system    *systemSampler
 	// 由 controller 自己托管的 agent 升级包。
 	artifactPath string
 	artifactHash string
@@ -230,6 +231,9 @@ func main() {
 	storeFile := flag.String("store-file", envOr("PROXY_STORE_FILE", "data/proxy-sessions.db"), "SQLite session store file; empty disables persistence")
 	storeKey := flag.String("store-key", os.Getenv("PROXY_STORE_KEY"), "AES-256 key (32 bytes, base64 or hex) used to encrypt the session store")
 	publicURL := flag.String("public-url", os.Getenv("PROXY_PUBLIC_URL"), "controller public base URL used in generated agent install commands")
+	logFile := flag.String("log-file", os.Getenv("PROXY_LOG_FILE"), "write application logs to this file (rotated by size); empty keeps stdout only")
+	logMaxMB := flag.Int("log-max-mb", intEnv("PROXY_LOG_MAX_MB", 10), "rotate the log file after this many megabytes")
+	logBackups := flag.Int("log-backups", intEnv("PROXY_LOG_BACKUPS", 5), "number of rotated log files to keep")
 	resetAdmin := flag.Bool("reset-admin", false, "generate a new admin password in config.db and exit")
 	configFile := flag.String("config-file", os.Getenv("PROXY_CONFIG_FILE"), "SQLite config store (allowlist, nodes, settings, audit); empty derives from --store-file")
 	storePlaintext := flag.Bool("store-plaintext", os.Getenv("PROXY_STORE_PLAINTEXT") == "1", "allow writing the session store without encryption (not recommended)")
@@ -268,6 +272,15 @@ func main() {
 	credentialTTL := durationEnv("PROXY_CREDENTIAL_TTL", defaultCredentialTTL)
 	sessionTTL := durationEnv("PROXY_SESSION_TTL", defaultSessionTTL)
 	flag.Parse()
+
+	if *logFile != "" {
+		writer, err := newRotatingWriter(*logFile, int64(*logMaxMB)<<20, *logBackups)
+		if err != nil {
+			log.Fatalf("打开日志文件失败: %v", err)
+		}
+		log.SetOutput(io.MultiWriter(os.Stdout, writer))
+		log.Printf("[log] 写入 %s，单文件上限 %d MB，保留 %d 份", *logFile, *logMaxMB, *logBackups)
+	}
 
 	if *resetAdmin {
 		path := resolveConfigPath(*storeFile, *configFile)
@@ -355,6 +368,7 @@ func main() {
 	server.loginGuard = newLoginGuard()
 	server.nodeDir = nodeDir
 	server.config = config
+	server.system = newSystemSampler()
 	server.publicURL = *publicURL
 	freezeDir := filepath.Join(filepath.Dir(configPath), "freezes")
 	server.freezes = newFreezeArchive(freezeDir)
@@ -371,6 +385,7 @@ func main() {
 	defer stop()
 	go server.cleanupLoop()
 	go server.checkpointLoop(ctx)
+	go server.system.loop(ctx.Done())
 
 	if strings.EqualFold(*agentMode, "controller") {
 		if *nodeToken == "" {

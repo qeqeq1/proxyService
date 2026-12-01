@@ -98,3 +98,15 @@ func itoa(value int64) string {
 	}
 	return string(digits)
 }
+
+// handleAdminSystem 返回 CPU、内存、网络采样。
+func (s *proxyServer) handleAdminSystem(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	if s.system == nil {
+		writeJSON(w, http.StatusOK, systemSnapshot{Supported: false})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.system.snapshot())
+}

@@ -136,12 +136,12 @@ write_unit() {
 		env_lines="EnvironmentFile=${CONF_DIR}/agent.env"
 		exec_args=""
 		# agent 升级要替换 /opt 下的二进制，必须显式放开写权限。
-		extra_rw=" ${INSTALL_DIR}"
+		extra_rw=" ${INSTALL_DIR} /var/log/njust-proxy"
 	else
 		env_lines="EnvironmentFile=${CONF_DIR}/proxy.env
 EnvironmentFile=${CONF_DIR}/secrets.env"
 		exec_args=" --host 127.0.0.1 --port ${PORT}"
-		extra_rw=""
+		extra_rw=" /var/log/njust-proxy"
 	fi
 	cat >"$UNIT_PATH" <<EOF
 [Unit]
@@ -259,6 +259,7 @@ if [ "$AGENT" = "1" ]; then
 	fi
 	install -d -m 0750 -o "$RUN_USER" -g "$RUN_USER" "$STATE_DIR"
 	install -d -m 0755 "$CONF_DIR"
+install -d -m 0750 -o "$RUN_USER" -g "$RUN_USER" /var/log/njust-proxy 2>/dev/null || true
 
 	echo "==> 写入 agent 配置"
 	umask 077
@@ -336,6 +337,11 @@ PROXY_ADMIN_USER=${ADMIN_USER}
 
 # 生成 agent 一键安装命令时用的对外地址；留空则按后台请求的 Host 推断。
 PROXY_PUBLIC_URL=${PUBLIC_HOST:+https://${PUBLIC_HOST}}
+
+# 应用日志文件（按大小轮转）。留空则只写 stdout，由 journald 负责轮转。
+PROXY_LOG_FILE=/var/log/njust-proxy/proxy.log
+PROXY_LOG_MAX_MB=10
+PROXY_LOG_BACKUPS=5
 
 # 前面有自己的 nginx/Caddy 时打开，否则后台看到的来源 IP 全是 127.0.0.1。
 # PROXY_TRUST_PROXY_HEADERS=1

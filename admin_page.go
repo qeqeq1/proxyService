@@ -39,13 +39,48 @@ const adminPageHTML = `<!DOCTYPE html>
     </div>
   </header>
 
+  <div class="page-header d-print-none">
+    <div class="container-xl">
+      <ul class="nav nav-tabs" id="mainTabs">
+        <li class="nav-item"><a class="nav-link active" href="#dashboard" data-page="dashboard">仪表盘</a></li>
+        <li class="nav-item"><a class="nav-link" href="#nodes" data-page="nodes">节点</a></li>
+        <li class="nav-item"><a class="nav-link" href="#sessions" data-page="sessions">会话</a></li>
+        <li class="nav-item"><a class="nav-link" href="#policy" data-page="policy">白名单</a></li>
+        <li class="nav-item"><a class="nav-link" href="#logs" data-page="logs">日志</a></li>
+        <li class="nav-item"><a class="nav-link" href="#settings" data-page="settings">设置</a></li>
+      </ul>
+    </div>
+  </div>
+
   <div class="page-wrapper">
     <div class="page-body">
       <div class="container-xl">
 
-        <div class="row row-deck row-cards" id="cards"></div>
+        <div class="row row-deck row-cards" id="cards" data-page="dashboard"></div>
 
-        <div class="row row-deck row-cards mt-1">
+        <div data-page="dashboard">
+        <div class="card mt-3" id="systemCard" style="display:none">
+          <div class="card-header">
+            <h3 class="card-title">系统</h3>
+            <div class="card-actions text-secondary small" id="sysUptime"></div>
+          </div>
+          <div class="card-body">
+            <div class="row g-3">
+              <div class="col-md-3"><div class="text-secondary small">CPU</div><div class="metric" id="sysCpu">-</div></div>
+              <div class="col-md-3"><div class="text-secondary small">内存</div><div class="metric" id="sysMem">-</div><div class="metric-sub" id="sysMemSub"></div></div>
+              <div class="col-md-3"><div class="text-secondary small">下载</div><div class="metric" id="sysRx">-</div></div>
+              <div class="col-md-3"><div class="text-secondary small">上传</div><div class="metric" id="sysTx">-</div></div>
+            </div>
+            <div class="row mt-3">
+              <div class="col-md-6"><div id="sysCpuChart"></div></div>
+              <div class="col-md-6"><div id="sysNetChart"></div></div>
+            </div>
+          </div>
+        </div>
+
+        </div>
+
+        <div class="row row-deck row-cards mt-1" data-page="dashboard">
           <div class="col-lg-8">
             <div class="card">
               <div class="card-header"><h3 class="card-title">每分钟请求</h3>
@@ -64,7 +99,7 @@ const adminPageHTML = `<!DOCTYPE html>
           </div>
         </div>
 
-        <div class="card mt-3">
+        <div class="card mt-3" data-page="policy">
           <div class="card-header">
             <h3 class="card-title">白名单</h3>
             <div class="card-actions text-secondary small">启动参数为最低基线，后台添加的条目落盘并立即生效</div>
@@ -84,7 +119,7 @@ const adminPageHTML = `<!DOCTYPE html>
           </div>
         </div>
 
-        <div class="card mt-3">
+        <div class="card mt-3" data-page="nodes">
           <div class="card-header">
             <h3 class="card-title">出口节点</h3>
             <div class="card-actions text-secondary small">先登记节点，agent 才能上线</div>
@@ -113,7 +148,7 @@ const adminPageHTML = `<!DOCTYPE html>
           </div>
         </div>
 
-        <div class="card mt-3">
+        <div class="card mt-3" data-page="sessions">
           <div class="card-header">
             <h3 class="card-title">会话</h3>
             <div class="card-actions">
@@ -136,7 +171,7 @@ const adminPageHTML = `<!DOCTYPE html>
           </div>
         </div>
 
-        <div class="row mt-3">
+        <div class="row mt-3" data-page="logs">
           <div class="col-lg-6">
             <div class="card h-100">
               <div class="card-header"><h3 class="card-title">上游目标</h3></div>
@@ -165,7 +200,7 @@ const adminPageHTML = `<!DOCTYPE html>
           </div>
         </div>
 
-        <div class="card mt-3">
+        <div class="card mt-3" data-page="logs">
           <div class="card-header">
             <h3 class="card-title">审计日志</h3>
             <div class="card-actions text-secondary small">登录、白名单与节点操作，保留最近 200 条</div>
@@ -180,7 +215,7 @@ const adminPageHTML = `<!DOCTYPE html>
           </div>
         </div>
 
-        <div class="card mt-3">
+        <div class="card mt-3" data-page="settings">
           <div class="card-header">
             <h3 class="card-title">设置</h3>
             <div class="card-actions text-secondary small">保存后即时生效，不需要重启</div>
@@ -206,7 +241,7 @@ const adminPageHTML = `<!DOCTYPE html>
           </div>
         </div>
 
-        <div class="card mt-3">
+        <div class="card mt-3" data-page="logs">
           <div class="card-header">
             <h3 class="card-title">冻结记录</h3>
             <div class="card-actions text-secondary small">命中冻结页时保存原文，保留最近 100 条或 30 天</div>
@@ -221,7 +256,7 @@ const adminPageHTML = `<!DOCTYPE html>
           </div>
         </div>
 
-        <div class="card mt-3">
+        <div class="card mt-3" data-page="logs">
           <div class="card-header">
             <h3 class="card-title">最近异常</h3>
             <div class="card-actions text-secondary small">只记目标、路径、状态与类型，不含参数和响应内容</div>
@@ -313,14 +348,15 @@ async function load() {
 }
 
 async function loadInner() {
-  const [status, data, metrics, nodes, allowlist, freezes, settings] = await Promise.all([
+  const [status, data, metrics, nodes, allowlist, freezes, settings, system] = await Promise.all([
     fetch("/__admin__/api/status").then(function (r) { return r.json(); }),
     fetch("/__admin__/api/sessions").then(function (r) { return r.json(); }),
     fetch("/__admin__/api/metrics").then(function (r) { return r.json(); }),
     fetch("/__admin__/api/nodes").then(function (r) { return r.json(); }),
     fetch("/__admin__/api/allowlist").then(function (r) { return r.json(); }),
     fetch("/__admin__/api/freezes").then(function (r) { return r.json(); }),
-    fetch("/__admin__/api/settings").then(function (r) { return r.json(); })
+    fetch("/__admin__/api/settings").then(function (r) { return r.json(); }),
+    fetch("/__admin__/api/system").then(function (r) { return r.json(); })
   ]);
 
   const store = status.store || {};
@@ -355,6 +391,7 @@ async function loadInner() {
   renderAudit(allowlist.audit || []);
   renderFreezes(freezes.items || []);
   renderSettings(settings);
+  renderSystem(system);
   renderNodes(nodes.nodes || [], status.version);
   renderTargets(metrics);
   renderOutcomes(metrics);
@@ -411,6 +448,34 @@ function renderSessions() {
     (sessionPage === 0 ? " disabled" : "") + ">上一页</button>" +
     '<button class="btn btn-sm btn-outline-secondary" onclick="sessionPage++;renderSessions()"' +
     (sessionPage >= pages - 1 ? " disabled" : "") + ">下一页</button></span>";
+}
+
+function fmtRate(kb) {
+  kb = Number(kb || 0);
+  if (kb >= 1024) return (kb / 1024).toFixed(1) + " MB/s";
+  return kb.toFixed(1) + " KB/s";
+}
+
+function renderSystem(data) {
+  const card = document.getElementById("systemCard");
+  if (!data || !data.supported) { card.style.display = "none"; return; }
+  card.style.display = "block";
+  document.getElementById("sysUptime").textContent = "运行 " + (data.uptime || "-");
+  document.getElementById("sysCpu").textContent = Number(data.cpu || 0).toFixed(1) + "%";
+  document.getElementById("sysMem").textContent = Number(data.mem || 0).toFixed(1) + "%";
+  document.getElementById("sysMemSub").textContent =
+    (data.memUsed || 0) + " / " + (data.memTotal || 0) + " MB";
+  document.getElementById("sysRx").textContent = fmtRate(data.rxKBs);
+  document.getElementById("sysTx").textContent = fmtRate(data.txKBs);
+
+  const history = data.history || [];
+  document.getElementById("sysCpuChart").innerHTML =
+    chartOne(history.map(function (p) { return p.cpu; }), "#f59f00") +
+    '<div class="text-secondary small">CPU 使用率（最近 4 分钟）</div>';
+  document.getElementById("sysNetChart").innerHTML =
+    chartTwo(history.map(function (p) { return p.rxKBs; }),
+             history.map(function (p) { return p.txKBs; }), "#206bc4", "#2fb344") +
+    '<div class="text-secondary small">网络 蓝 下载 / 绿 上传</div>';
 }
 
 function renderSettings(data) {
@@ -657,7 +722,25 @@ async function purge(minutes) {
   load();
 }
 
+function switchPage(name) {
+  document.querySelectorAll("[data-page]").forEach(function (el) {
+    el.style.display = el.getAttribute("data-page") === name ? "" : "none";
+  });
+  document.querySelectorAll("#mainTabs .nav-link").forEach(function (link) {
+    link.classList.toggle("active", link.getAttribute("data-page") === name);
+  });
+  location.hash = name;
+}
+
+document.querySelectorAll("#mainTabs .nav-link").forEach(function (link) {
+  link.addEventListener("click", function (event) {
+    event.preventDefault();
+    switchPage(link.getAttribute("data-page"));
+  });
+});
+
 load();
+switchPage((location.hash || "#dashboard").slice(1) || "dashboard");
 setInterval(load, 5000);
 </script>
 </body>
