@@ -97,6 +97,7 @@ type proxyServer struct {
 	// publicURL 是 controller 对外地址，用于生成 agent 的一键安装命令。
 	publicURL string
 	freezes   *freezeArchive
+	config    *configStore
 	// 由 controller 自己托管的 agent 升级包。
 	artifactPath string
 	artifactHash string
@@ -229,8 +230,7 @@ func main() {
 	storeFile := flag.String("store-file", envOr("PROXY_STORE_FILE", "data/proxy-sessions.db"), "SQLite session store file; empty disables persistence")
 	storeKey := flag.String("store-key", os.Getenv("PROXY_STORE_KEY"), "AES-256 key (32 bytes, base64 or hex) used to encrypt the session store")
 	publicURL := flag.String("public-url", os.Getenv("PROXY_PUBLIC_URL"), "controller public base URL used in generated agent install commands")
-	nodeDirFile := flag.String("node-dir-file", os.Getenv("PROXY_NODE_DIR_FILE"), "node directory file (create/enable/disable nodes); empty derives from --store-file")
-	allowlistFile := flag.String("allowlist-file", os.Getenv("PROXY_ALLOWLIST_FILE"), "file storing allowlist entries added from the admin panel; empty derives from --store-file")
+	configFile := flag.String("config-file", os.Getenv("PROXY_CONFIG_FILE"), "SQLite config store (allowlist, nodes, settings, audit); empty derives from --store-file")
 	storePlaintext := flag.Bool("store-plaintext", os.Getenv("PROXY_STORE_PLAINTEXT") == "1", "allow writing the session store without encryption (not recommended)")
 	maxSessions := flag.Int("max-sessions", intEnv("PROXY_MAX_SESSIONS", defaultMaxSessions), "maximum in-memory sessions (LRU eviction)")
 	maxStoreEntries := flag.Int("max-store-entries", intEnv("PROXY_MAX_STORE_ENTRIES", defaultMaxStoreEntries), "maximum persisted credential entries")
@@ -307,35 +307,27 @@ func main() {
 		log.Printf("warning: no allowed targets configured, all proxy requests will be rejected")
 	}
 
-	allowlistPath := *allowlistFile
-	if allowlistPath == "" {
+	configPath := *configFile
+	if configPath == "" {
 		if *storeFile != "" {
-			allowlistPath = filepath.Join(filepath.Dir(*storeFile), "allowlist.json")
+			configPath = filepath.Join(filepath.Dir(*storeFile), "config.db")
 		} else {
-			allowlistPath = "data/allowlist.json"
+			configPath = "data/config.db"
 		}
 	}
-	allowlist := newAllowlistStore(allowlistPath, splitList(*allowedTargets), *allowedOrigins, *allowedTargetPorts)
-	if err := allowlist.load(); err != nil {
+	config, err := openConfigStore(configPath)
+	if err != nil {
 		log.Fatal(err)
 	}
+	auditDB = config
+
+	allowlist := newAllowlistStore(config, splitList(*allowedTargets), *allowedOrigins, *allowedTargetPorts)
 	policy, err = allowlist.build()
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	nodeDirPath := *nodeDirFile
-	if nodeDirPath == "" {
-		if *storeFile != "" {
-			nodeDirPath = filepath.Join(filepath.Dir(*storeFile), "nodes.json")
-		} else {
-			nodeDirPath = "data/nodes.json"
-		}
-	}
-	nodeDir := newNodeDirectory(nodeDirPath)
-	if err := nodeDir.load(); err != nil {
-		log.Fatal(err)
-	}
+	nodeDir := newNodeDirectory(config)
 
 	key, err := parseStoreKey(*storeKey)
 	if err != nil {
@@ -360,8 +352,9 @@ func main() {
 	server.adminSessions = newAdminSessionStore()
 	server.loginGuard = newLoginGuard()
 	server.nodeDir = nodeDir
+	server.config = config
 	server.publicURL = *publicURL
-	freezeDir := filepath.Join(filepath.Dir(nodeDirPath), "freezes")
+	freezeDir := filepath.Join(filepath.Dir(configPath), "freezes")
 	server.freezes = newFreezeArchive(freezeDir)
 	if err := server.freezes.load(); err != nil {
 		log.Printf("warning: 冻结归档加载失败: %v", err)

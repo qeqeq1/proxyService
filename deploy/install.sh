@@ -334,6 +334,9 @@ PROXY_RATE_LIMIT_PER_MINUTE=120
 PROXY_MAX_IN_FLIGHT=64
 PROXY_ADMIN_USER=${ADMIN_USER}
 
+# 生成 agent 一键安装命令时用的对外地址；留空则按后台请求的 Host 推断。
+PROXY_PUBLIC_URL=${PUBLIC_HOST:+https://${PUBLIC_HOST}}
+
 # 前面有自己的 nginx/Caddy 时打开，否则后台看到的来源 IP 全是 127.0.0.1。
 # PROXY_TRUST_PROXY_HEADERS=1
 

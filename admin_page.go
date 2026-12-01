@@ -182,6 +182,22 @@ const adminPageHTML = `<!DOCTYPE html>
 
         <div class="card mt-3">
           <div class="card-header">
+            <h3 class="card-title">设置</h3>
+            <div class="card-actions text-secondary small">保存后即时生效，不需要重启</div>
+          </div>
+          <div class="card-body">
+            <label class="form-label">对外地址（生成 agent 一键命令时使用）</label>
+            <div class="input-group mb-2">
+              <input id="settingPublicUrl" class="form-control" placeholder="https://proxy.example.com" autocomplete="off">
+              <button class="btn btn-primary" onclick="saveSettings()">保存</button>
+            </div>
+            <div class="form-text text-secondary mb-3" id="settingHint"></div>
+            <div class="row g-2 text-secondary small" id="settingReadOnly"></div>
+          </div>
+        </div>
+
+        <div class="card mt-3">
+          <div class="card-header">
             <h3 class="card-title">冻结记录</h3>
             <div class="card-actions text-secondary small">命中冻结页时保存原文，保留最近 100 条或 30 天</div>
           </div>
@@ -287,13 +303,14 @@ async function load() {
 }
 
 async function loadInner() {
-  const [status, data, metrics, nodes, allowlist, freezes] = await Promise.all([
+  const [status, data, metrics, nodes, allowlist, freezes, settings] = await Promise.all([
     fetch("/__admin__/api/status").then(function (r) { return r.json(); }),
     fetch("/__admin__/api/sessions").then(function (r) { return r.json(); }),
     fetch("/__admin__/api/metrics").then(function (r) { return r.json(); }),
     fetch("/__admin__/api/nodes").then(function (r) { return r.json(); }),
     fetch("/__admin__/api/allowlist").then(function (r) { return r.json(); }),
-    fetch("/__admin__/api/freezes").then(function (r) { return r.json(); })
+    fetch("/__admin__/api/freezes").then(function (r) { return r.json(); }),
+    fetch("/__admin__/api/settings").then(function (r) { return r.json(); })
   ]);
 
   const store = status.store || {};
@@ -327,6 +344,7 @@ async function loadInner() {
   renderAllowlist(allowlist);
   renderAudit(allowlist.audit || []);
   renderFreezes(freezes.items || []);
+  renderSettings(settings);
   renderNodes(nodes.nodes || [], status.version);
   renderTargets(metrics);
   renderOutcomes(metrics);
@@ -383,6 +401,33 @@ function renderSessions() {
     (sessionPage === 0 ? " disabled" : "") + ">上一页</button>" +
     '<button class="btn btn-sm btn-outline-secondary" onclick="sessionPage++;renderSessions()"' +
     (sessionPage >= pages - 1 ? " disabled" : "") + ">下一页</button></span>";
+}
+
+function renderSettings(data) {
+  data = data || {};
+  document.getElementById("settingPublicUrl").value = data.publicUrl || "";
+  const ro = data.readOnly || {};
+  document.getElementById("settingReadOnly").innerHTML =
+    '<div class="col-md-3">会话 TTL：' + esc(ro.sessionTtl || "-") + "</div>" +
+    '<div class="col-md-3">凭据 TTL：' + esc(ro.credentialTtl || "-") + "</div>" +
+    '<div class="col-md-3">学号限速：' + esc(ro.accountRate || 0) + " 次/秒</div>" +
+    '<div class="col-md-3">节点限速：' + esc(ro.nodeRate || 0) + " 次/秒</div>" +
+    '<div class="col-md-3">排队上限：' + esc(ro.queueMaxWait || "-") + "</div>" +
+    '<div class="col-md-9">配置库：<span class="mono">' + esc(ro.configPath || "-") + "</span></div>";
+}
+
+async function saveSettings() {
+  const hint = document.getElementById("settingHint");
+  const value = (document.getElementById("settingPublicUrl").value || "").trim();
+  const response = await fetch("/__admin__/api/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ publicUrl: value })
+  });
+  const result = await response.json();
+  if (!response.ok) { hint.textContent = result.error || "保存失败"; return; }
+  hint.textContent = "已保存";
+  renderSettings(result);
 }
 
 function renderFreezes(items) {

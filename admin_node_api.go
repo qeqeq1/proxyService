@@ -174,7 +174,13 @@ func (s *proxyServer) handleAdminNodeAction(w http.ResponseWriter, r *http.Reque
 // 控制器地址优先用 --public-url；没配置时按当前请求推断，避免生成 127.0.0.1。
 // 脚本走镜像前缀：agent 所在网络通常打不开 raw.githubusercontent.com。
 func (s *proxyServer) agentInstallCommand(r *http.Request, id, token string) string {
-	base := strings.TrimRight(s.publicURL, "/")
+	base := ""
+	if s.config != nil {
+		base = strings.TrimRight(s.config.setting("public_url", ""), "/")
+	}
+	if base == "" {
+		base = strings.TrimRight(s.publicURL, "/")
+	}
 	if base == "" {
 		scheme := "http"
 		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {

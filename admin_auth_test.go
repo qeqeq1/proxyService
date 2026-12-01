@@ -54,8 +54,12 @@ func TestLoginGuardBlocksAfterFailures(t *testing.T) {
 }
 
 func TestAllowlistStoreAddRemoveAndBuild(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "allowlist.json")
-	store := newAllowlistStore(path, []string{"*.njust.edu.cn"}, "", "")
+	config, err := openConfigStore(filepath.Join(t.TempDir(), "config.db"))
+	if err != nil {
+		t.Fatalf("open config: %v", err)
+	}
+	defer config.close()
+	store := newAllowlistStore(config, []string{"*.njust.edu.cn"}, "", "")
 
 	if err := store.add("*.example.org", "admin"); err != nil {
 		t.Fatalf("add: %v", err)
@@ -79,10 +83,7 @@ func TestAllowlistStoreAddRemoveAndBuild(t *testing.T) {
 		t.Fatal("removing a missing entry must fail")
 	}
 
-	reloaded := newAllowlistStore(path, []string{"*.njust.edu.cn"}, "", "")
-	if err := reloaded.load(); err != nil {
-		t.Fatalf("load: %v", err)
-	}
+	reloaded := newAllowlistStore(config, []string{"*.njust.edu.cn"}, "", "")
 	if len(reloaded.extra) != 0 {
 		t.Fatalf("persisted entries = %v, want empty", reloaded.extra)
 	}

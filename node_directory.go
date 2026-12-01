@@ -4,11 +4,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -20,8 +16,8 @@ import (
 // 和「agent 自注册」的区别：自注册时任何知道共享令牌的人都能塞一个节点进来。
 // 有了目录，节点必须是管理员建过的，令牌可以单独吊销、单独重置，禁用立刻生效。
 //
-// 令牌只在这两处出现：创建/重置时返回一次明文，落盘只有 sha256。即使 nodes.json
-// 泄露，也拿不到能用的令牌。
+// 存储从 JSON 文件换成了配置库的 nodes 表：改一条不再整文件重写，多实例也不会
+// 互相覆盖。令牌只在这两处出现：创建/重置时返回一次明文，落库只有 sha256。
 type nodeRecord struct {
 	ID        string `json:"id"`
 	Name      string `json:"name,omitempty"`
@@ -37,57 +33,28 @@ type nodeRecord struct {
 
 type nodeDirectory struct {
 	mu      sync.Mutex
-	path    string
+	config  *configStore
 	records map[string]*nodeRecord
 }
 
-func newNodeDirectory(path string) *nodeDirectory {
-	return &nodeDirectory{path: path, records: make(map[string]*nodeRecord)}
+func newNodeDirectory(config *configStore) *nodeDirectory {
+	directory := &nodeDirectory{config: config, records: make(map[string]*nodeRecord)}
+	directory.load()
+	return directory
 }
 
-func (d *nodeDirectory) load() error {
-	if d.path == "" {
-		return nil
+func (d *nodeDirectory) load() {
+	if d.config == nil {
+		return
 	}
-	payload, err := os.ReadFile(d.path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	var records []nodeRecord
-	if err := json.Unmarshal(payload, &records); err != nil {
-		return fmt.Errorf("节点目录解析失败: %w", err)
+	records := make(map[string]*nodeRecord)
+	for _, record := range d.config.nodeRows() {
+		item := record
+		records[item.ID] = &item
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	for index := range records {
-		record := records[index]
-		d.records[record.ID] = &record
-	}
-	return nil
-}
-
-func (d *nodeDirectory) saveLocked() error {
-	if d.path == "" {
-		return nil
-	}
-	records := make([]nodeRecord, 0, len(d.records))
-	for _, record := range d.records {
-		records = append(records, *record)
-	}
-	sort.Slice(records, func(i, j int) bool { return records[i].ID < records[j].ID })
-
-	if err := os.MkdirAll(filepath.Dir(d.path), 0o700); err != nil {
-		return err
-	}
-	payload, err := json.MarshalIndent(records, "", "  ")
-	if err != nil {
-		return err
-	}
-	// 只存哈希，但仍然按敏感文件权限落盘。
-	return os.WriteFile(d.path, payload, 0o600)
+	d.records = records
+	d.mu.Unlock()
 }
 
 func hashNodeToken(token string) string {
@@ -111,6 +78,9 @@ func (d *nodeDirectory) Create(id, name, pool string) (string, error) {
 	if strings.ContainsAny(id, " \t\r\n,/:") {
 		return "", errors.New("节点 ID 不能包含空白、逗号、斜杠或冒号")
 	}
+	if d.config == nil {
+		return "", errors.New("配置库未初始化")
+	}
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -120,7 +90,7 @@ func (d *nodeDirectory) Create(id, name, pool string) (string, error) {
 
 	token := newNodeToken()
 	now := time.Now().Format("2006-01-02 15:04:05")
-	d.records[id] = &nodeRecord{
+	record := &nodeRecord{
 		ID:        id,
 		Name:      strings.TrimSpace(name),
 		Pool:      strings.TrimSpace(pool),
@@ -128,10 +98,10 @@ func (d *nodeDirectory) Create(id, name, pool string) (string, error) {
 		Enabled:   true,
 		CreatedAt: now,
 	}
-	if err := d.saveLocked(); err != nil {
-		delete(d.records, id)
+	if err := d.config.nodeUpsert(*record); err != nil {
 		return "", err
 	}
+	d.records[id] = record
 	return token, nil
 }
 
@@ -146,7 +116,7 @@ func (d *nodeDirectory) Rotate(id string) (string, error) {
 	token := newNodeToken()
 	record.TokenHash = hashNodeToken(token)
 	record.UpdatedAt = time.Now().Format("2006-01-02 15:04:05")
-	if err := d.saveLocked(); err != nil {
+	if err := d.config.nodeUpsert(*record); err != nil {
 		return "", err
 	}
 	return token, nil
@@ -186,7 +156,7 @@ func (d *nodeDirectory) Update(id string, update nodeUpdate) error {
 		record.Note = strings.TrimSpace(*update.Note)
 	}
 	record.UpdatedAt = time.Now().Format("2006-01-02 15:04:05")
-	return d.saveLocked()
+	return d.config.nodeUpsert(*record)
 }
 
 func (d *nodeDirectory) Delete(id string) error {
@@ -195,25 +165,32 @@ func (d *nodeDirectory) Delete(id string) error {
 	if _, ok := d.records[id]; !ok {
 		return errors.New("节点不存在")
 	}
+	if _, err := d.config.nodeDelete(id); err != nil {
+		return err
+	}
 	delete(d.records, id)
-	return d.saveLocked()
+	return nil
 }
 
 // Authenticate 校验节点是否允许上线以及令牌是否匹配。
 func (d *nodeDirectory) Authenticate(id, token string) (*nodeRecord, error) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	record, ok := d.records[id]
+	var copied nodeRecord
+	if ok {
+		copied = *record
+	}
+	d.mu.Unlock()
+
 	if !ok {
 		return nil, errors.New("节点未在后台登记")
 	}
-	if !record.Enabled {
+	if !copied.Enabled {
 		return nil, errors.New("节点已被禁用")
 	}
-	if subtle.ConstantTimeCompare([]byte(hashNodeToken(token)), []byte(record.TokenHash)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(hashNodeToken(token)), []byte(copied.TokenHash)) != 1 {
 		return nil, errors.New("节点令牌不正确")
 	}
-	copied := *record
 	return &copied, nil
 }
 
