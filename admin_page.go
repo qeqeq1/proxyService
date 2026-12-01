@@ -192,7 +192,17 @@ const adminPageHTML = `<!DOCTYPE html>
               <button class="btn btn-primary" onclick="saveSettings()">保存</button>
             </div>
             <div class="form-text text-secondary mb-3" id="settingHint"></div>
-            <div class="row g-2 text-secondary small" id="settingReadOnly"></div>
+            <div class="row g-2 text-secondary small mb-3" id="settingReadOnly"></div>
+
+            <hr>
+            <label class="form-label">修改后台账号密码</label>
+            <div class="row g-2">
+              <div class="col-md-3"><input id="credCurrent" type="password" class="form-control" placeholder="当前密码" autocomplete="current-password"></div>
+              <div class="col-md-3"><input id="credUser" class="form-control" placeholder="新账号（留空不改）" autocomplete="username"></div>
+              <div class="col-md-3"><input id="credPassword" type="password" class="form-control" placeholder="新密码（至少 8 位）" autocomplete="new-password"></div>
+              <div class="col-md-3"><button class="btn btn-outline-danger w-100" onclick="saveCredentials()">更新并重新登录</button></div>
+            </div>
+            <div class="form-text text-secondary" id="credHint"></div>
           </div>
         </div>
 
@@ -414,6 +424,24 @@ function renderSettings(data) {
     '<div class="col-md-3">节点限速：' + esc(ro.nodeRate || 0) + " 次/秒</div>" +
     '<div class="col-md-3">排队上限：' + esc(ro.queueMaxWait || "-") + "</div>" +
     '<div class="col-md-9">配置库：<span class="mono">' + esc(ro.configPath || "-") + "</span></div>";
+}
+
+async function saveCredentials() {
+  const hint = document.getElementById("credHint");
+  const payload = {
+    currentPassword: document.getElementById("credCurrent").value || "",
+    username: document.getElementById("credUser").value || "",
+    password: document.getElementById("credPassword").value || ""
+  };
+  const response = await fetch("/__admin__/api/credentials", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  const result = await response.json();
+  if (!response.ok) { hint.textContent = result.error || "更新失败"; return; }
+  hint.textContent = result.message || "已更新，请重新登录";
+  setTimeout(function () { location.href = "/__admin__/login"; }, 1200);
 }
 
 async function saveSettings() {

@@ -187,8 +187,8 @@ func (s *proxyServer) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		user := r.PostFormValue("username")
 		pass := r.PostFormValue("password")
-		if subtle.ConstantTimeCompare([]byte(user), []byte(s.adminUser)) != 1 ||
-			subtle.ConstantTimeCompare([]byte(pass), []byte(s.adminPass)) != 1 {
+		if subtle.ConstantTimeCompare([]byte(user), []byte(s.adminUsername())) != 1 ||
+			!s.verifyAdminPassword(pass) {
 			s.loginGuard.fail(ip, time.Now())
 			writeAuditTrail("login_failed", user, ip)
 			w.WriteHeader(http.StatusUnauthorized)

@@ -230,6 +230,7 @@ func main() {
 	storeFile := flag.String("store-file", envOr("PROXY_STORE_FILE", "data/proxy-sessions.db"), "SQLite session store file; empty disables persistence")
 	storeKey := flag.String("store-key", os.Getenv("PROXY_STORE_KEY"), "AES-256 key (32 bytes, base64 or hex) used to encrypt the session store")
 	publicURL := flag.String("public-url", os.Getenv("PROXY_PUBLIC_URL"), "controller public base URL used in generated agent install commands")
+	resetAdmin := flag.Bool("reset-admin", false, "generate a new admin password in config.db and exit")
 	configFile := flag.String("config-file", os.Getenv("PROXY_CONFIG_FILE"), "SQLite config store (allowlist, nodes, settings, audit); empty derives from --store-file")
 	storePlaintext := flag.Bool("store-plaintext", os.Getenv("PROXY_STORE_PLAINTEXT") == "1", "allow writing the session store without encryption (not recommended)")
 	maxSessions := flag.Int("max-sessions", intEnv("PROXY_MAX_SESSIONS", defaultMaxSessions), "maximum in-memory sessions (LRU eviction)")
@@ -267,6 +268,14 @@ func main() {
 	credentialTTL := durationEnv("PROXY_CREDENTIAL_TTL", defaultCredentialTTL)
 	sessionTTL := durationEnv("PROXY_SESSION_TTL", defaultSessionTTL)
 	flag.Parse()
+
+	if *resetAdmin {
+		path := resolveConfigPath(*storeFile, *configFile)
+		if err := resetAdminPasswordCLI(path); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 
 	if strings.EqualFold(*agentMode, "agent") {
 		agentCtx, stopAgent := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -307,14 +316,7 @@ func main() {
 		log.Printf("warning: no allowed targets configured, all proxy requests will be rejected")
 	}
 
-	configPath := *configFile
-	if configPath == "" {
-		if *storeFile != "" {
-			configPath = filepath.Join(filepath.Dir(*storeFile), "config.db")
-		} else {
-			configPath = "data/config.db"
-		}
-	}
+	configPath := resolveConfigPath(*storeFile, *configFile)
 	config, err := openConfigStore(configPath)
 	if err != nil {
 		log.Fatal(err)
@@ -1507,4 +1509,15 @@ func parseNodeTokens(raw string) map[string]string {
 		tokens[strings.TrimSpace(id)] = strings.TrimSpace(token)
 	}
 	return tokens
+}
+
+// resolveConfigPath 决定配置库位置：显式指定优先，否则和凭据库同目录。
+func resolveConfigPath(storeFile, configFile string) string {
+	if configFile != "" {
+		return configFile
+	}
+	if storeFile != "" {
+		return filepath.Join(filepath.Dir(storeFile), "config.db")
+	}
+	return "data/config.db"
 }
