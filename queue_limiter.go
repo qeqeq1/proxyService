@@ -39,12 +39,40 @@ type queueBucket struct {
 	last   time.Time
 }
 
-func newQueueLimiter(perSecond, burst int, maxWait time.Duration) *queueLimiter {
-	if perSecond <= 0 {
-		return nil
+// update 热更新速率、突发容量与排队上限。已有的桶保留，只改参数。
+func (l *queueLimiter) update(perSecond, burst int, maxWait time.Duration) {
+	if l == nil {
+		return
 	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.rate = float64(perSecond)
+	if burst > 0 {
+		l.burst = float64(burst)
+	}
+	if maxWait > 0 {
+		l.maxWait = maxWait
+	}
+}
+
+// settings 返回当前生效的参数，供后台展示。
+func (l *queueLimiter) settings() (perSecond int, burst int, maxWait time.Duration) {
+	if l == nil {
+		return 0, 0, 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return int(l.rate), int(l.burst), l.maxWait
+}
+
+// newQueueLimiter 始终返回可用实例：速率 0 表示关闭限流（Wait 直接放行），
+// 这样后台之后打开限流时不需要重建对象。
+func newQueueLimiter(perSecond, burst int, maxWait time.Duration) *queueLimiter {
 	if burst <= 0 {
 		burst = perSecond
+	}
+	if burst <= 0 {
+		burst = 10
 	}
 	return &queueLimiter{
 		rate:    float64(perSecond),
@@ -65,6 +93,10 @@ func (l *queueLimiter) Wait(ctx context.Context, key string, rate, burst float64
 	}
 	if burst <= 0 {
 		burst = l.burst
+	}
+	// 速率为 0 表示关闭限流：直接放行，否则下面的令牌计算会除零。
+	if rate <= 0 {
+		return nil
 	}
 
 	started := time.Now()

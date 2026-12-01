@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -26,6 +27,9 @@ const (
 	// 旧版整文件快照用这两个前缀区分明文/加密；新版用于迁移识别与 payload 加密。
 	storeMagicPlain  = "NJP0"
 	storeMagicSealed = "NJP1"
+	// NJP2 是「先 gzip 再 GCM」。cookie 的 domain/path 重复度高，实测能省一半以上，
+	// 顺带减少 WAL 增长与备份体积。读取时三种前缀都认，旧数据不需要迁移。
+	storeMagicSealedGzip = "NJP2"
 	sqliteHeader     = "SQLite format 3\x00"
 )
 
@@ -223,6 +227,15 @@ func (s *sessionStore) seal(plain []byte) ([]byte, error) {
 	if len(s.key) == 0 {
 		return append([]byte(storeMagicPlain), plain...), nil
 	}
+
+	// 压缩失败或没有收益时退回不压缩，解出来是一样的。
+	magic := storeMagicSealed
+	body := plain
+	if packed, err := gzipPayload(plain); err == nil && len(packed) < len(plain) {
+		magic = storeMagicSealedGzip
+		body = packed
+	}
+
 	block, err := aes.NewCipher(s.key)
 	if err != nil {
 		return nil, err
@@ -235,17 +248,47 @@ func (s *sessionStore) seal(plain []byte) ([]byte, error) {
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, err
 	}
-	header := append([]byte(storeMagicSealed), nonce...)
-	return gcm.Seal(header, nonce, plain, nil), nil
+	header := append([]byte(magic), nonce...)
+	return gcm.Seal(header, nonce, body, nil), nil
+}
+
+// gzipPayload 用最低压缩级别：payload 只有几 KB，BestSpeed 的压缩比已经够用，
+// 再往上调只会增加 CPU 而不减少多少体积。
+func gzipPayload(plain []byte) ([]byte, error) {
+	var buffer bytes.Buffer
+	writer, err := gzip.NewWriterLevel(&buffer, gzip.BestSpeed)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := writer.Write(plain); err != nil {
+		return nil, err
+	}
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+	return buffer.Bytes(), nil
+}
+
+func gunzipPayload(packed []byte) ([]byte, error) {
+	reader, err := gzip.NewReader(bytes.NewReader(packed))
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	// 限制解压后大小，防止构造的密文在解压时把内存吃光。
+	return io.ReadAll(io.LimitReader(reader, 4<<20))
 }
 
 func (s *sessionStore) open(data []byte) ([]byte, error) {
 	if bytes.HasPrefix(data, []byte(storeMagicPlain)) {
 		return data[len(storeMagicPlain):], nil
 	}
-	if !bytes.HasPrefix(data, []byte(storeMagicSealed)) {
+
+	compressed := bytes.HasPrefix(data, []byte(storeMagicSealedGzip))
+	if !compressed && !bytes.HasPrefix(data, []byte(storeMagicSealed)) {
 		return nil, errors.New("unknown store format")
 	}
+	magicLen := len(storeMagicSealed)
 	if len(s.key) == 0 {
 		return nil, errors.New("store is encrypted but no PROXY_STORE_KEY was provided")
 	}
@@ -257,12 +300,19 @@ func (s *sessionStore) open(data []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	body := data[len(storeMagicSealed):]
+	body := data[magicLen:]
 	if len(body) < gcm.NonceSize() {
 		return nil, errors.New("store payload is truncated")
 	}
 	nonce := body[:gcm.NonceSize()]
-	return gcm.Open(nil, nonce, body[gcm.NonceSize():], nil)
+	plain, err := gcm.Open(nil, nonce, body[gcm.NonceSize():], nil)
+	if err != nil {
+		return nil, err
+	}
+	if compressed {
+		return gunzipPayload(plain)
+	}
+	return plain, nil
 }
 
 func earliestExpiry(cookies []storedCookie, now time.Time) int64 {

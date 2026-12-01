@@ -301,6 +301,50 @@ const adminPageHTML = `<!DOCTYPE html>
               关闭时所有请求由本机直连。打开后按节点负载分派，保存立即生效，不需要重启。
             </div>
 
+            <hr>
+            <label class="form-label">限流与运行参数</label>
+            <div class="row g-2">
+              <div class="col-md-3">
+                <label class="form-label small">会话限流（次/分）</label>
+                <input id="setRateLimit" type="number" min="0" max="100000" class="form-control form-control-sm">
+              </div>
+              <div class="col-md-3">
+                <label class="form-label small">全局并发</label>
+                <input id="setMaxInFlight" type="number" min="0" max="4096" class="form-control form-control-sm">
+              </div>
+              <div class="col-md-3">
+                <label class="form-label small">学号限流（次/秒）</label>
+                <input id="setAccountRate" type="number" min="0" max="1000" class="form-control form-control-sm">
+              </div>
+              <div class="col-md-3">
+                <label class="form-label small">学号突发</label>
+                <input id="setAccountBurst" type="number" min="0" max="10000" class="form-control form-control-sm">
+              </div>
+              <div class="col-md-3">
+                <label class="form-label small">节点限流（次/秒）</label>
+                <input id="setNodeRate" type="number" min="0" max="1000" class="form-control form-control-sm">
+              </div>
+              <div class="col-md-3">
+                <label class="form-label small">节点突发</label>
+                <input id="setNodeBurst" type="number" min="0" max="10000" class="form-control form-control-sm">
+              </div>
+              <div class="col-md-3">
+                <label class="form-label small">排队上限（毫秒）</label>
+                <input id="setQueueWait" type="number" min="0" max="300000" class="form-control form-control-sm">
+              </div>
+              <div class="col-md-3 d-flex align-items-end">
+                <button class="btn btn-primary btn-sm w-100" onclick="saveRuntime()">保存运行参数</button>
+              </div>
+            </div>
+            <div class="form-check form-switch mt-2">
+              <input class="form-check-input" type="checkbox" id="setTrustProxy" onchange="saveTrustProxy()">
+              <label class="form-check-label small" for="setTrustProxy">信任反向代理的 X-Forwarded-For</label>
+            </div>
+            <div class="form-text text-secondary mb-3" id="runtimeHint">
+              打开后来源 IP 取 X-Forwarded-For 第一段。只有代理只监听回环、外部无法直连时才安全，
+              否则任何人都能伪造来源 IP。
+            </div>
+
             <div class="row g-2 text-secondary small mb-3" id="settingReadOnly"></div>
 
             <hr>
@@ -714,6 +758,15 @@ function renderSettings(data) {
   document.getElementById("settingPublicUrl").value = data.publicUrl || "";
   const multiExit = document.getElementById("settingMultiExit");
   multiExit.checked = !!data.multiExit;
+
+  document.getElementById("setRateLimit").value = data.rateLimit || 0;
+  document.getElementById("setMaxInFlight").value = data.maxInFlight || 0;
+  document.getElementById("setAccountRate").value = data.accountRate || 0;
+  document.getElementById("setAccountBurst").value = data.accountBurst || 0;
+  document.getElementById("setNodeRate").value = data.nodeRate || 0;
+  document.getElementById("setNodeBurst").value = data.nodeBurst || 0;
+  document.getElementById("setQueueWait").value = data.queueMaxWaitMs || 0;
+  document.getElementById("setTrustProxy").checked = !!data.trustProxyHeaders;
   const ro = data.readOnly || {};
   document.getElementById("settingReadOnly").innerHTML =
     '<div class="col-md-3">会话 TTL：' + esc(ro.sessionTtl || "-") + "</div>" +
@@ -740,6 +793,53 @@ async function saveCredentials() {
   if (!response.ok) { hint.textContent = result.error || "更新失败"; return; }
   hint.textContent = result.message || "已更新，请重新登录";
   setTimeout(function () { location.href = "/__admin__/login"; }, 1200);
+}
+
+async function saveRuntime() {
+  const hint = document.getElementById("runtimeHint");
+  const payload = {
+    rateLimit: Number(document.getElementById("setRateLimit").value || 0),
+    maxInFlight: Number(document.getElementById("setMaxInFlight").value || 0),
+    accountRate: Number(document.getElementById("setAccountRate").value || 0),
+    accountBurst: Number(document.getElementById("setAccountBurst").value || 0),
+    nodeRate: Number(document.getElementById("setNodeRate").value || 0),
+    nodeBurst: Number(document.getElementById("setNodeBurst").value || 0),
+    queueMaxWaitMs: Number(document.getElementById("setQueueWait").value || 0),
+    trustProxyHeaders: document.getElementById("setTrustProxy").checked
+  };
+  const response = await fetch("/__admin__/api/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  const result = await response.json();
+  if (!response.ok) {
+    hint.textContent = result.error || "保存失败";
+    return;
+  }
+  hint.textContent = "已保存，下一请求即生效。";
+  renderSettings(result);
+}
+
+async function saveTrustProxy() {
+  const toggle = document.getElementById("setTrustProxy");
+  const hint = document.getElementById("runtimeHint");
+  if (toggle.checked && !confirm("打开后来源 IP 取自请求头，只有代理仅监听回环时才安全。确认打开？")) {
+    toggle.checked = false;
+    return;
+  }
+  const response = await fetch("/__admin__/api/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ trustProxyHeaders: toggle.checked })
+  });
+  const result = await response.json();
+  if (!response.ok) {
+    hint.textContent = result.error || "保存失败";
+    toggle.checked = !toggle.checked;
+    return;
+  }
+  hint.textContent = toggle.checked ? "已开始信任反向代理头。" : "已停止信任反向代理头。";
 }
 
 async function saveMultiExit() {

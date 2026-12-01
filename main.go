@@ -125,7 +125,8 @@ type proxyServer struct {
 	adminPass string
 	// trustProxyHeaders 为真时才认 X-Forwarded-For / X-Real-IP：
 	// 前面没有自己的反代时，这两个头是客户端随便写的，不能用来标识来源。
-	trustProxyHeaders bool
+	// trustProxyHeaders 用原子值：后台可以随时开关，请求路径每次读当前值。
+	trustProxyHeaders atomic.Bool
 
 	// 多出口模式：nodes 非空时，上游请求优先交给 agent 执行。
 	// 凭据、CookieJar、登录状态机仍然只在这个进程里。
@@ -399,7 +400,9 @@ func main() {
 	server.nodeLimiter = newQueueLimiter(*nodeRate, *nodeBurst, queueMaxWait)
 	server.adminUser = *adminUser
 	server.adminPass = *adminPass
-	server.trustProxyHeaders = *trustProxyHeaders
+	server.trustProxyHeaders.Store(*trustProxyHeaders)
+	// 配置库里的值优先于命令行：后台改过的参数要跨重启保持。
+	server.loadRuntimeSettings()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -793,7 +796,7 @@ func (s *proxyServer) ensureSession(w http.ResponseWriter, r *http.Request, rese
 	if cookie, err := r.Cookie(proxySessionCookieName); err == nil {
 		sessionID = cookie.Value
 	}
-	remoteIP := clientIP(r, s.trustProxyHeaders)
+	remoteIP := clientIP(r, s.trustProxyHeaders.Load())
 	userAgent := r.UserAgent()
 
 	s.mu.Lock()

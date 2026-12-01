@@ -40,6 +40,27 @@ func newLimiter(perMinute, maxInFlight int) *limiter {
 	}
 }
 
+// update 热更新限速与并发上限。下一次请求就按新值判断，不需要重启。
+func (l *limiter) update(perMinute, maxInFlight int) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.limit = perMinute
+	l.maxInFlight = maxInFlight
+}
+
+// settings 返回当前生效的配置，供后台展示。
+func (l *limiter) settings() (perMinute, maxInFlight int) {
+	if l == nil {
+		return 0, 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.limit, l.maxInFlight
+}
+
 // allow 返回本次请求是否放行，以及超限时建议的重试等待时间。
 func (l *limiter) allow(sessionID string) (bool, time.Duration) {
 	if l == nil || l.limit <= 0 {
