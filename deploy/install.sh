@@ -336,6 +336,12 @@ PROXY_ADMIN_USER=${ADMIN_USER}
 
 # 前面有自己的 nginx/Caddy 时打开，否则后台看到的来源 IP 全是 127.0.0.1。
 # PROXY_TRUST_PROXY_HEADERS=1
+
+# agent 升级：把 agent 二进制放到下面路径，配置目标版本与 Ed25519 签名。
+# agent 默认从 controller 的 /__agent__/artifact 下载，不依赖 GitHub 或镜像。
+# PROXY_AGENT_ARTIFACT=/var/lib/njust-proxy/njust-proxy-linux-amd64
+# PROXY_AGENT_TARGET_VERSION=v0.4.0
+# PROXY_AGENT_UPDATE_SIGNATURE=
 EOF
 chmod 0644 "${CONF_DIR}/proxy.env"
 

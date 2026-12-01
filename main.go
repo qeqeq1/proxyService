@@ -97,6 +97,10 @@ type proxyServer struct {
 	// publicURL 是 controller 对外地址，用于生成 agent 的一键安装命令。
 	publicURL string
 	freezes   *freezeArchive
+	// 由 controller 自己托管的 agent 升级包。
+	artifactPath string
+	artifactHash string
+	artifactSize int64
 	loginGuard    *loginGuard
 	// 学号与节点的令牌桶：超出速率时排队，不直接丢弃。
 	accountLimiter *queueLimiter
@@ -249,6 +253,7 @@ func main() {
 	agentStatusAddr := flag.String("agent-status-addr", envOr("PROXY_AGENT_STATUS_ADDR", "127.0.0.1:8098"), "agent local status endpoint; empty disables it")
 	agentStatusToken := flag.String("agent-status-token", os.Getenv("PROXY_AGENT_STATUS_TOKEN"), "bearer token required when the status endpoint is not loopback")
 	agentTargetVersion := flag.String("agent-target-version", os.Getenv("PROXY_AGENT_TARGET_VERSION"), "desired agent version; agents reporting another version get an upgrade command")
+	agentArtifact := flag.String("agent-artifact", os.Getenv("PROXY_AGENT_ARTIFACT"), "local agent binary served at /__agent__/artifact; when set, agents download updates from the controller by default")
 	agentUpdateURL := flag.String("agent-update-url", os.Getenv("PROXY_AGENT_UPDATE_URL"), "binary download URL sent with the upgrade command")
 	agentUpdateSHA := flag.String("agent-update-sha256", os.Getenv("PROXY_AGENT_UPDATE_SHA256"), "sha256 of the binary at --agent-update-url")
 	agentUpdateSig := flag.String("agent-update-signature", os.Getenv("PROXY_AGENT_UPDATE_SIGNATURE"), "base64 Ed25519 signature of the upgrade package (controller side)")
@@ -383,6 +388,16 @@ func main() {
 		server.agentUpdateURL = *agentUpdateURL
 		server.agentUpdateSHA = *agentUpdateSHA
 		server.agentUpdateSig = *agentUpdateSig
+		server.artifactPath = *agentArtifact
+		if *agentArtifact != "" {
+			hash, size, err := hashFile(*agentArtifact)
+			if err != nil {
+				log.Fatalf("读取 agent 升级包失败: %v", err)
+			}
+			server.artifactHash = hash
+			server.artifactSize = size
+			log.Printf("[artifact] %s sha256=%s size=%d", *agentArtifact, hash[:16], size)
+		}
 		go func() {
 			ticker := time.NewTicker(30 * time.Second)
 			defer ticker.Stop()
@@ -408,6 +423,7 @@ func main() {
 		mux.HandleFunc("/__agent__/poll", server.handleAgentPoll)
 		mux.HandleFunc("/__agent__/result", server.handleAgentResult)
 		mux.HandleFunc("/__agent__/started", server.handleAgentStarted)
+		mux.HandleFunc("/__agent__/artifact", server.handleAgentArtifact)
 	}
 
 	address := fmt.Sprintf("%s:%d", *host, *port)

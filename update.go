@@ -54,7 +54,7 @@ func parseUpdatePublicKey(raw string) (ed25519.PublicKey, error) {
 }
 
 // downloadVerified 下载升级包并完成全部校验，返回可以落盘的内容。
-func downloadVerified(update agentUpdate, policy updatePolicy) ([]byte, error) {
+func downloadVerified(update agentUpdate, policy updatePolicy, controllerURL, nodeID, token string) ([]byte, error) {
 	if policy.PublicKey == nil {
 		return nil, errors.New("未配置升级公钥，拒绝安装任何升级包")
 	}
@@ -62,20 +62,43 @@ func downloadVerified(update agentUpdate, policy updatePolicy) ([]byte, error) {
 		return nil, errors.New("升级指令没有签名")
 	}
 
-	parsed, err := url.Parse(update.URL)
+	// 相对路径表示「从 controller 下载」：同源、走已经建立的可信通道，
+	// 不需要再按 host 白名单校验；绝对地址才要求 HTTPS + 白名单。
+	target := update.URL
+	relative := strings.HasPrefix(target, "/")
+	if relative {
+		if controllerURL == "" {
+			return nil, errors.New("相对更新地址需要 controller 地址")
+		}
+		target = strings.TrimRight(controllerURL, "/") + target
+	}
+
+	parsed, err := url.Parse(target)
 	if err != nil {
 		return nil, err
 	}
-	if parsed.Scheme != "https" {
-		return nil, errors.New("升级包必须通过 HTTPS 下载")
+	if parsed.Scheme != "https" && parsed.Scheme != "http" {
+		return nil, errors.New("升级包地址协议不支持")
 	}
-	if !hostAllowed(parsed.Hostname(), policy.AllowedHosts) {
-		return nil, fmt.Errorf("升级包 host %q 不在白名单内", parsed.Hostname())
+	if !relative {
+		if parsed.Scheme != "https" {
+			return nil, errors.New("升级包必须通过 HTTPS 下载")
+		}
+		if !hostAllowed(parsed.Hostname(), policy.AllowedHosts) {
+			return nil, fmt.Errorf("升级包 host %q 不在白名单内", parsed.Hostname())
+		}
 	}
 
 	client := &http.Client{
 		Timeout: 5 * time.Minute,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if relative {
+				// 同源下载仍然禁止跳到别的 host。
+				if req.URL.Host != parsed.Host {
+					return fmt.Errorf("重定向到了意外的 host %q", req.URL.Hostname())
+				}
+				return nil
+			}
 			if req.URL.Scheme != "https" {
 				return errors.New("重定向到了非 HTTPS 地址")
 			}
@@ -86,7 +109,15 @@ func downloadVerified(update agentUpdate, policy updatePolicy) ([]byte, error) {
 		},
 	}
 
-	response, err := client.Get(update.URL)
+	request, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	if relative {
+		request.Header.Set("X-Node-ID", nodeID)
+		request.Header.Set("X-Node-Token", token)
+	}
+	response, err := client.Do(request)
 	if err != nil {
 		return nil, err
 	}

@@ -84,3 +84,34 @@ func TestVerifyUpdateContent(t *testing.T) {
 		t.Fatal("missing signature must be rejected")
 	}
 }
+
+func TestAgentUpdateForDefaultsToControllerArtifact(t *testing.T) {
+	server := &proxyServer{
+		agentTargetVersion: "v0.4.0",
+		artifactPath:       "/tmp/agent",
+		artifactHash:       "abc123",
+		agentUpdateSig:     "sig",
+	}
+
+	update := server.agentUpdateFor("v0.3.0")
+	if update == nil {
+		t.Fatal("expected an update command")
+	}
+	if update.URL != "/__agent__/artifact" {
+		t.Fatalf("url = %q, want the controller artifact path", update.URL)
+	}
+	if update.SHA256 != "abc123" {
+		t.Fatalf("sha = %q, want the computed artifact hash", update.SHA256)
+	}
+
+	server.agentUpdateSig = ""
+	if server.agentUpdateFor("v0.3.0") != nil {
+		t.Fatal("an unsigned package must never be pushed")
+	}
+
+	server.agentUpdateSig = "sig"
+	server.agentTargetVersion = "v0.3.0"
+	if server.agentUpdateFor("v0.3.0") != nil {
+		t.Fatal("same version must not trigger an update")
+	}
+}

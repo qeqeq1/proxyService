@@ -90,6 +90,7 @@ func TestAgentUpdateFor(t *testing.T) {
 		agentTargetVersion: "v0.3.0",
 		agentUpdateURL:     "https://example.com/agent",
 		agentUpdateSHA:     "abc123",
+		agentUpdateSig:     "sig",
 	}
 	if update := server.agentUpdateFor("v0.3.0"); update != nil {
 		t.Fatal("matching version must not trigger an update")

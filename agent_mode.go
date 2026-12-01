@@ -194,14 +194,31 @@ func (s *proxyServer) agentUpdateFor(agentVersion string) *agentUpdate {
 	if s.agentTargetVersion == "" || agentVersion == s.agentTargetVersion {
 		return nil
 	}
-	if s.agentUpdateURL == "" || s.agentUpdateSHA == "" {
-		// 只配了目标版本却没有包地址：不给指令，避免 agent 反复空转。
+
+	// 包地址：显式配置优先；没配但托管了本地包时，默认从 controller 下载。
+	url := s.agentUpdateURL
+	if url == "" && s.artifactPath != "" {
+		url = "/__agent__/artifact"
+	}
+	if url == "" {
 		return nil
 	}
+
+	// 摘要：托管包时由 controller 启动时算好，省掉人工填写。
+	sha := s.agentUpdateSHA
+	if sha == "" && s.artifactPath != "" {
+		sha = s.artifactHash
+	}
+
+	// 没有签名就不下发：宁可让节点停在旧版本，也不推一个无法验证来源的包。
+	if sha == "" || s.agentUpdateSig == "" {
+		return nil
+	}
+
 	return &agentUpdate{
-		Version: s.agentTargetVersion,
-		URL:       s.agentUpdateURL,
-		SHA256:    s.agentUpdateSHA,
+		Version:   s.agentTargetVersion,
+		URL:       url,
+		SHA256:    sha,
 		Signature: s.agentUpdateSig,
 	}
 }
@@ -438,7 +455,7 @@ func applyAgentUpdate(update agentUpdate, cfg agentConfig, runtime *agentRuntime
 	runtime.UpdateDetail = update.Version
 	runtime.mu.Unlock()
 
-	content, err := downloadVerified(update, cfg.UpdatePolicy)
+	content, err := downloadVerified(update, cfg.UpdatePolicy, cfg.ControllerURL, cfg.NodeID, cfg.Token)
 	if err != nil {
 		return err
 	}
