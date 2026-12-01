@@ -29,8 +29,39 @@ func hashFile(path string) (string, int64, error) {
 	return hex.EncodeToString(hasher.Sum(nil)), size, nil
 }
 
+// applyArtifact 更新托管的 agent 包信息。空值表示保留原值。
+//
+// 后台安装新包后调用一次即生效：agentUpdateFor 与下载端点都读这里，
+// 不需要重启 controller。
+func (s *proxyServer) applyArtifact(path, targetVersion, signature, sha string) error {
+	s.artifactMu.Lock()
+	defer s.artifactMu.Unlock()
+
+	if path != "" && path != s.artifactPath {
+		hash, size, err := hashFile(path)
+		if err != nil {
+			return err
+		}
+		s.artifactPath, s.artifactHash, s.artifactSize = path, hash, size
+	}
+	if sha != "" {
+		s.artifactHash = sha
+	}
+	if targetVersion != "" {
+		s.agentTargetVersion = targetVersion
+	}
+	if signature != "" {
+		s.agentUpdateSig = signature
+	}
+	return nil
+}
+
 func (s *proxyServer) handleAgentArtifact(w http.ResponseWriter, r *http.Request) {
-	if s.artifactPath == "" {
+	s.artifactMu.RLock()
+	path, hash := s.artifactPath, s.artifactHash
+	s.artifactMu.RUnlock()
+
+	if path == "" {
 		http.NotFound(w, r)
 		return
 	}
@@ -44,7 +75,7 @@ func (s *proxyServer) handleAgentArtifact(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	file, err := os.Open(s.artifactPath)
+	file, err := os.Open(path)
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -59,7 +90,7 @@ func (s *proxyServer) handleAgentArtifact(w http.ResponseWriter, r *http.Request
 
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.FormatInt(stat.Size(), 10))
-	w.Header().Set("X-Artifact-SHA256", s.artifactHash)
+	w.Header().Set("X-Artifact-SHA256", hash)
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = io.Copy(w, file)
 }

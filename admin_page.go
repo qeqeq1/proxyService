@@ -13,6 +13,13 @@ const adminPageHTML = `<!DOCTYPE html>
   .metric { font-size: 26px; font-weight: 600; line-height: 1.2; }
   .metric.warn { color: #d63939; }
   .metric-sub { font-size: 12px; color: #6c7a91; }
+  .chart-wrap { position: relative; }
+  .chart-tip { position: absolute; display: none; z-index: 20; pointer-events: none;
+    background: rgba(28, 36, 50, 0.94); color: #fff; border-radius: 6px; padding: 6px 9px;
+    font-size: 12px; line-height: 1.6; white-space: nowrap; box-shadow: 0 2px 10px rgba(0,0,0,0.25); }
+  .chart-tip-time { color: #aeb9c9; margin-bottom: 2px; }
+  .chart-tip .swatch { display: inline-block; width: 10px; height: 3px; border-radius: 2px;
+    vertical-align: middle; margin-right: 5px; }
   .ua-cell { max-width: 280px; }
   .ua-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
   .ua-text.expanded { white-space: normal; word-break: break-all; }
@@ -39,20 +46,20 @@ const adminPageHTML = `<!DOCTYPE html>
     </div>
   </header>
 
-  <div class="page-header d-print-none">
-    <div class="container-xl">
-      <ul class="nav nav-tabs" id="mainTabs">
-        <li class="nav-item"><a class="nav-link active" href="#dashboard" data-page="dashboard">仪表盘</a></li>
-        <li class="nav-item"><a class="nav-link" href="#nodes" data-page="nodes">节点</a></li>
-        <li class="nav-item"><a class="nav-link" href="#sessions" data-page="sessions">会话</a></li>
-        <li class="nav-item"><a class="nav-link" href="#policy" data-page="policy">白名单</a></li>
-        <li class="nav-item"><a class="nav-link" href="#logs" data-page="logs">日志</a></li>
-        <li class="nav-item"><a class="nav-link" href="#settings" data-page="settings">设置</a></li>
-      </ul>
-    </div>
-  </div>
-
   <div class="page-wrapper">
+    <div class="page-header d-print-none">
+      <div class="container-xl">
+        <ul class="nav nav-tabs" id="mainTabs">
+          <li class="nav-item"><a class="nav-link active" href="#dashboard" data-page="dashboard">仪表盘</a></li>
+          <li class="nav-item"><a class="nav-link" href="#nodes" data-page="nodes">节点</a></li>
+          <li class="nav-item"><a class="nav-link" href="#sessions" data-page="sessions">会话</a></li>
+          <li class="nav-item"><a class="nav-link" href="#policy" data-page="policy">白名单</a></li>
+          <li class="nav-item"><a class="nav-link" href="#logs" data-page="logs">日志</a></li>
+          <li class="nav-item"><a class="nav-link" href="#settings" data-page="settings">设置</a></li>
+        </ul>
+      </div>
+    </div>
+
     <div class="page-body">
       <div class="container-xl">
 
@@ -83,8 +90,20 @@ const adminPageHTML = `<!DOCTYPE html>
         <div class="row row-deck row-cards mt-1" data-page="dashboard">
           <div class="col-lg-8">
             <div class="card">
-              <div class="card-header"><h3 class="card-title">每分钟请求</h3>
-                <div class="card-actions text-secondary small">蓝 请求 / 红 异常</div></div>
+              <div class="card-header">
+                <h3 class="card-title">请求趋势</h3>
+                <div class="card-actions">
+                  <div class="btn-group btn-group-sm" id="rangeTabs" role="group">
+                    <button class="btn btn-outline-secondary" data-range="30m">30 分</button>
+                    <button class="btn btn-outline-secondary active" data-range="1h">1 时</button>
+                    <button class="btn btn-outline-secondary" data-range="6h">6 时</button>
+                    <button class="btn btn-outline-secondary" data-range="12h">12 时</button>
+                    <button class="btn btn-outline-secondary" data-range="24h">24 时</button>
+                    <button class="btn btn-outline-secondary" data-range="3d">3 天</button>
+                    <button class="btn btn-outline-secondary" data-range="7d">7 天</button>
+                  </div>
+                </div>
+              </div>
               <div class="card-body"><div id="chartReq"></div></div>
             </div>
           </div>
@@ -217,6 +236,52 @@ const adminPageHTML = `<!DOCTYPE html>
 
         <div class="card mt-3" data-page="settings">
           <div class="card-header">
+            <h3 class="card-title">版本与更新</h3>
+            <div class="card-actions">
+              <button class="btn btn-sm btn-outline-primary" onclick="checkUpdate()">检查更新</button>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="row g-3">
+              <div class="col-md-4">
+                <div class="text-secondary small">当前版本</div>
+                <div class="metric" id="updateCurrent">-</div>
+              </div>
+              <div class="col-md-4">
+                <div class="text-secondary small">最新版本</div>
+                <div class="metric" id="updateLatest">-</div>
+                <div class="metric-sub" id="updateLatestAt"></div>
+              </div>
+              <div class="col-md-4">
+                <div class="text-secondary small">本机平台</div>
+                <div class="mono mt-1" id="updatePlatform">-</div>
+              </div>
+            </div>
+            <div class="text-secondary small mt-3" id="updateHint"></div>
+            <details class="mt-2" id="updateNotesBox" style="display:none">
+              <summary class="text-secondary small">更新说明</summary>
+              <pre class="mono mt-2" id="updateNotes" style="white-space:pre-wrap;max-height:220px;overflow:auto"></pre>
+            </details>
+            <div class="btn-list mt-3">
+              <button class="btn btn-sm btn-primary" id="updateAgentBtn" onclick="applyUpdate('agent')" disabled>
+                更新 agent 包
+              </button>
+              <button class="btn btn-sm btn-outline-danger" id="updateControllerBtn" onclick="applyUpdate('controller')" disabled>
+                更新 controller
+              </button>
+              <a class="btn btn-sm btn-outline-secondary" id="updateReleaseLink" target="_blank" rel="noopener" style="display:none">
+                打开发布页
+              </a>
+            </div>
+            <div class="form-text text-secondary mt-2">
+              检查只读取 GitHub，不改任何状态。两个更新按钮都需要手动点击；
+              agent 包写入后会等节点下次心跳，controller 会替换自身并重启。
+            </div>
+          </div>
+        </div>
+
+        <div class="card mt-3" data-page="settings">
+          <div class="card-header">
             <h3 class="card-title">设置</h3>
             <div class="card-actions text-secondary small">保存后即时生效，不需要重启</div>
           </div>
@@ -302,29 +367,100 @@ function fmt(seconds) {
   return Math.floor(seconds / 86400) + " 天";
 }
 
-function chartTwo(values, errors, colorA, colorB) {
-  const width = 720, height = 120, max = Math.max(1, ...values, ...errors);
-  const step = values.length > 1 ? width / (values.length - 1) : width;
-  const line = function (series, color) {
-    const points = series.map(function (value, index) {
+// 图表数据按容器 id 存一份，悬停时按索引取数值。
+const chartData = {};
+
+const RANGE_LABELS = {
+  "30m": "30 分钟", "1h": "1 小时", "6h": "6 小时",
+  "12h": "12 小时", "24h": "24 小时", "3d": "3 天", "7d": "7 天"
+};
+
+function renderChart(id, series, points, height) {
+  height = height || 120;
+  points = points || [];
+  const labels = points.map(function (p) { return typeof p === "string" ? p : (p.minute || ""); });
+  const at = points.map(function (p) { return typeof p === "string" ? p : (p.at || p.minute || ""); });
+  chartData[id] = { series: series, labels: labels, at: at };
+  const width = 720;
+  let max = 1;
+  series.forEach(function (item) {
+    item.values.forEach(function (value) { if (value > max) max = value; });
+  });
+  const count = labels.length;
+  const step = count > 1 ? width / (count - 1) : width;
+
+  let svg = '<svg viewBox="0 0 ' + width + " " + height +
+    '" preserveAspectRatio="none" style="width:100%;height:' + height + 'px">';
+  svg += '<line x1="0" y1="' + (height - 0.5) + '" x2="' + width + '" y2="' +
+    (height - 0.5) + '" stroke="#e6e8eb" stroke-width="1"></line>';
+  series.forEach(function (item) {
+    const points = item.values.map(function (value, index) {
       const x = (index * step).toFixed(1);
       const y = (height - (value / max) * (height - 8)).toFixed(1);
       return x + "," + y;
     }).join(" ");
-    return '<polyline fill="none" stroke="' + color + '" stroke-width="1.5" points="' + points + '"></polyline>';
-  };
-  return '<svg viewBox="0 0 ' + width + " " + height + '" style="width:100%;height:120px">' +
-    line(values, colorA) + line(errors, colorB) + "</svg>";
+    svg += '<polyline fill="none" stroke="' + item.color +
+      '" stroke-width="1.5" stroke-linejoin="round" points="' + points + '"></polyline>';
+  });
+  svg += '<line class="hover-line" x1="0" y1="0" x2="0" y2="' + height +
+    '" stroke="#adb5bd" stroke-width="1" stroke-dasharray="3 3" style="opacity:0"></line>';
+  svg += "</svg>";
+
+  return '<div class="chart-wrap" data-chart="' + id + '">' + svg +
+    '<div class="chart-tip"></div></div>';
 }
 
-function chartOne(values, color) {
-  const width = 360, height = 90, max = Math.max(1, ...values);
-  const step = values.length > 1 ? width / (values.length - 1) : width;
-  const points = values.map(function (value, index) {
-    return (index * step).toFixed(1) + "," + (height - (value / max) * (height - 6)).toFixed(1);
-  }).join(" ");
-  return '<svg viewBox="0 0 ' + width + " " + height + '" style="width:100%;height:90px">' +
-    '<polyline fill="none" stroke="' + color + '" stroke-width="1.5" points="' + points + '"></polyline></svg>';
+// 悬停：换算到最近的点，显示竖线、数值和完整时刻。
+// 用事件委托，图表每次刷新重绘也不需要重新绑定。
+function bindChartHover() {
+  document.addEventListener("mousemove", function (event) {
+    const wrap = event.target.closest ? event.target.closest(".chart-wrap") : null;
+    if (!wrap) return;
+    const data = chartData[wrap.getAttribute("data-chart")];
+    const svg = wrap.querySelector("svg");
+    const tip = wrap.querySelector(".chart-tip");
+    const line = wrap.querySelector(".hover-line");
+    if (!data || !svg || !tip || !line) return;
+
+    const rect = svg.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right) return;
+
+    const count = data.labels.length;
+    const ratio = (event.clientX - rect.left) / rect.width;
+    const index = Math.min(count - 1, Math.max(0, Math.round(ratio * (count - 1))));
+
+    const x = (count > 1 ? index / (count - 1) : 0) * 720;
+    line.setAttribute("x1", x);
+    line.setAttribute("x2", x);
+    line.style.opacity = "1";
+
+    const rows = data.series.map(function (item) {
+      const value = item.values[index] || 0;
+      return '<div><span class="swatch" style="background:' + item.color + '"></span>' +
+        item.name + " " + value + (item.suffix || "") + "</div>";
+    }).join("");
+    tip.innerHTML = '<div class="chart-tip-time">' +
+      esc((data.at && data.at[index]) || data.labels[index] || "") + "</div>" + rows;
+    tip.style.display = "block";
+
+    const wrapRect = wrap.getBoundingClientRect();
+    let left = event.clientX - wrapRect.left + 14;
+    if (left + tip.offsetWidth > wrapRect.width) {
+      left = event.clientX - wrapRect.left - tip.offsetWidth - 14;
+    }
+    tip.style.left = Math.max(2, left) + "px";
+    tip.style.top = Math.max(2, event.clientY - wrapRect.top - tip.offsetHeight - 10) + "px";
+  });
+
+  document.addEventListener("mouseout", function (event) {
+    const wrap = event.target.closest ? event.target.closest(".chart-wrap") : null;
+    if (!wrap) return;
+    if (event.relatedTarget && wrap.contains(event.relatedTarget)) return;
+    const tip = wrap.querySelector(".chart-tip");
+    const line = wrap.querySelector(".hover-line");
+    if (tip) tip.style.display = "none";
+    if (line) line.style.opacity = "0";
+  });
 }
 
 function card(label, value, warn, sub) {
@@ -335,6 +471,7 @@ function card(label, value, warn, sub) {
     "</div></div></div>";
 }
 
+let metricsRange = "1h";
 let sessionRows = [];
 let sessionPage = 0;
 const SESSION_PAGE_SIZE = 20;
@@ -348,15 +485,17 @@ async function load() {
 }
 
 async function loadInner() {
-  const [status, data, metrics, nodes, allowlist, freezes, settings, system] = await Promise.all([
+  const [status, data, metrics, nodes, allowlist, freezes, settings, system, update] = await Promise.all([
     fetch("/__admin__/api/status").then(function (r) { return r.json(); }),
     fetch("/__admin__/api/sessions").then(function (r) { return r.json(); }),
-    fetch("/__admin__/api/metrics").then(function (r) { return r.json(); }),
+    fetch("/__admin__/api/metrics?range=" + encodeURIComponent(metricsRange))
+      .then(function (r) { return r.json(); }),
     fetch("/__admin__/api/nodes").then(function (r) { return r.json(); }),
     fetch("/__admin__/api/allowlist").then(function (r) { return r.json(); }),
     fetch("/__admin__/api/freezes").then(function (r) { return r.json(); }),
     fetch("/__admin__/api/settings").then(function (r) { return r.json(); }),
-    fetch("/__admin__/api/system").then(function (r) { return r.json(); })
+    fetch("/__admin__/api/system").then(function (r) { return r.json(); }),
+    fetch("/__admin__/api/update").then(function (r) { return r.json(); })
   ]);
 
   const store = status.store || {};
@@ -369,19 +508,20 @@ async function loadInner() {
     card("内存会话", (status.sessions || 0) + " / " + (status.maxSessions || "-")) +
     card("凭据库条目", (store.entries || 0) + " / " + (store.maxEntries || "-")) +
     card("即将过期", (store.expiringSoon || 0) + " 条", (store.expiringSoon || 0) > 0) +
-    card("近 60 分钟请求", total) +
+    card("近 " + (RANGE_LABELS[metricsRange] || "1 小时") + "请求", total) +
     card("错误率", errorRate.toFixed(1) + "%", errorRate >= 20) +
     card("p95 耗时", (latency.p95 || 0) + " ms") +
     card("会话状态", metrics.suspected ? "多次需重登" : "正常", metrics.suspected) +
     card("加密", store.encrypted ? "AES-GCM" : "明文", !store.encrypted);
 
   const series = metrics.series || [];
-  document.getElementById("chartReq").innerHTML = chartTwo(
-    series.map(function (p) { return p.requests; }),
-    series.map(function (p) { return p.errors; }),
-    "#206bc4", "#d63939");
-  document.getElementById("chartLat").innerHTML = chartOne(
-    series.map(function (p) { return p.avgMs; }), "#2fb344");
+  document.getElementById("chartReq").innerHTML = renderChart("chartReq", [
+    { name: "请求", values: series.map(function (p) { return p.requests; }), color: "#206bc4" },
+    { name: "异常", values: series.map(function (p) { return p.errors; }), color: "#d63939" }
+  ], series, 130);
+  document.getElementById("chartLat").innerHTML = renderChart("chartLat", [
+    { name: "平均", values: series.map(function (p) { return p.avgMs; }), color: "#2fb344", suffix: " ms" }
+  ], series, 130);
   document.getElementById("latSummary").textContent =
     "p50 " + (latency.p50 || 0) + " ms · p95 " + (latency.p95 || 0) +
     " ms · 最大 " + (latency.max || 0) + " ms · 样本 " + (latency.count || 0) +
@@ -392,6 +532,7 @@ async function loadInner() {
   renderFreezes(freezes.items || []);
   renderSettings(settings);
   renderSystem(system);
+  renderUpdate(update);
   renderNodes(nodes.nodes || [], status.version);
   renderTargets(metrics);
   renderOutcomes(metrics);
@@ -469,13 +610,94 @@ function renderSystem(data) {
   document.getElementById("sysTx").textContent = fmtRate(data.txKBs);
 
   const history = data.history || [];
+  const sysLabels = history.map(function (p) { return p.at || ""; });
   document.getElementById("sysCpuChart").innerHTML =
-    chartOne(history.map(function (p) { return p.cpu; }), "#f59f00") +
-    '<div class="text-secondary small">CPU 使用率（最近 4 分钟）</div>';
+    renderChart("sysCpuChart", [
+      { name: "CPU", values: history.map(function (p) { return p.cpu; }), color: "#f59f00", suffix: " %" }
+    ], sysLabels, 90) +
+    '<div class="text-secondary small mt-1">CPU 使用率（最近 4 分钟）</div>';
   document.getElementById("sysNetChart").innerHTML =
-    chartTwo(history.map(function (p) { return p.rxKBs; }),
-             history.map(function (p) { return p.txKBs; }), "#206bc4", "#2fb344") +
-    '<div class="text-secondary small">网络 蓝 下载 / 绿 上传</div>';
+    renderChart("sysNetChart", [
+      { name: "下载", values: history.map(function (p) { return p.rxKBs; }), color: "#206bc4", suffix: " KB/s" },
+      { name: "上传", values: history.map(function (p) { return p.txKBs; }), color: "#2fb344", suffix: " KB/s" }
+    ], sysLabels, 90) + '<div class="text-secondary small mt-1">网络收发（最近 4 分钟）</div>';
+}
+
+let lastUpdateInfo = {};
+
+function renderUpdate(data) {
+  data = data || {};
+  lastUpdateInfo = data;
+  document.getElementById("updateCurrent").textContent = data.current || "-";
+  document.getElementById("updateLatest").textContent =
+    data.latest || (data.checked === false ? "尚未检查" : "-");
+  document.getElementById("updatePlatform").textContent = data.platform || "-";
+  document.getElementById("updateLatestAt").textContent =
+    data.publishedAt ? "发布于 " + String(data.publishedAt).slice(0, 10) : "";
+  document.getElementById("updateNotesBox").style.display = data.notes ? "" : "none";
+  document.getElementById("updateNotes").textContent = data.notes || "";
+
+  const link = document.getElementById("updateReleaseLink");
+  link.style.display = data.url ? "" : "none";
+  link.href = data.url || "#";
+
+  const agentBtn = document.getElementById("updateAgentBtn");
+  const controllerBtn = document.getElementById("updateControllerBtn");
+  // 没有清单说明产物没签名，装了也验不过，直接禁止点击。
+  const installable = data.hasUpdate && data.manifest;
+  agentBtn.disabled = !installable;
+  controllerBtn.disabled = !installable;
+
+  let hint = "";
+  if (data.error) {
+    hint = data.error;
+  } else if (data.hasUpdate) {
+    hint = "有新版本 " + data.latest + "，可以更新 agent 包或 controller。";
+  } else if (data.latest) {
+    hint = "已是最新版本。";
+  } else {
+    hint = "尚未检查，点击右上角「检查更新」。";
+  }
+  document.getElementById("updateHint").textContent = hint;
+}
+
+async function checkUpdate() {
+  const hint = document.getElementById("updateHint");
+  hint.textContent = "正在检查…";
+  const response = await fetch("/__admin__/api/update/check", { method: "POST" });
+  const result = await response.json();
+  if (!response.ok) {
+    hint.textContent = result.error || "检查失败";
+    return;
+  }
+  renderUpdate(result);
+}
+
+async function applyUpdate(target) {
+  const info = lastUpdateInfo || {};
+  const label = target === "agent" ? "agent 包" : "controller 自身";
+  if (!confirm("确认更新 " + label + " 到 " + (info.latest || "") + "？\n\n" +
+      (target === "controller" ? "controller 会替换二进制并重启，期间短暂不可用。" : "节点会在下次心跳时升级。"))) {
+    return;
+  }
+
+  const hint = document.getElementById("updateHint");
+  hint.textContent = "正在下载并校验…";
+  const response = await fetch("/__admin__/api/update/apply", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target: target, expected: info.latest || "" })
+  });
+  const result = await response.json();
+  if (!response.ok) {
+    hint.textContent = result.error || "更新失败";
+    return;
+  }
+  hint.textContent = result.message || "已更新";
+  if (target === "controller") {
+    hint.textContent += "，页面稍后会自动断开。";
+  }
+  load();
 }
 
 function renderSettings(data) {
@@ -723,7 +945,8 @@ async function purge(minutes) {
 }
 
 function switchPage(name) {
-  document.querySelectorAll("[data-page]").forEach(function (el) {
+  // 只切内容区：导航链接自己也带 data-page，不能一起隐藏，否则 tab 会消失。
+  document.querySelectorAll("[data-page]:not(.nav-link)").forEach(function (el) {
     el.style.display = el.getAttribute("data-page") === name ? "" : "none";
   });
   document.querySelectorAll("#mainTabs .nav-link").forEach(function (link) {
@@ -739,6 +962,17 @@ document.querySelectorAll("#mainTabs .nav-link").forEach(function (link) {
   });
 });
 
+document.querySelectorAll("#rangeTabs [data-range]").forEach(function (button) {
+  button.addEventListener("click", function () {
+    metricsRange = button.getAttribute("data-range");
+    document.querySelectorAll("#rangeTabs [data-range]").forEach(function (item) {
+      item.classList.toggle("active", item === button);
+    });
+    load();
+  });
+});
+
+bindChartHover();
 load();
 switchPage((location.hash || "#dashboard").slice(1) || "dashboard");
 setInterval(load, 5000);

@@ -100,9 +100,14 @@ type proxyServer struct {
 	config    *configStore
 	system    *systemSampler
 	// 由 controller 自己托管的 agent 升级包。
+	updateMu     sync.Mutex
+	lastUpdate   cachedUpdate
+	artifactMu   sync.RWMutex
 	artifactPath string
 	artifactHash string
 	artifactSize int64
+	// 编译时注入的升级公钥，部署后零配置即可验签。
+	// 用 -ldflags "-X main.defaultUpdatePubKey=..." 写入。
 	loginGuard    *loginGuard
 	// 学号与节点的令牌桶：超出速率时排队，不直接丢弃。
 	accountLimiter *queueLimiter
@@ -222,6 +227,10 @@ func durationEnv(name string, fallback time.Duration) time.Duration {
 // version 由构建脚本注入（-X main.version=...），方便线上排查跑的是哪一版。
 var version = "dev"
 
+// defaultUpdatePubKey 是 CI 注入的 Ed25519 公钥（base64）。
+// 留空时仍可通过 --update-pubkey 或配置库提供，两者都没有就拒绝安装升级包。
+var defaultUpdatePubKey = ""
+
 func main() {
 	host := flag.String("host", "0.0.0.0", "listen host")
 	port := flag.Int("port", 8081, "listen port")
@@ -258,6 +267,7 @@ func main() {
 	agentStatusAddr := flag.String("agent-status-addr", envOr("PROXY_AGENT_STATUS_ADDR", "127.0.0.1:8098"), "agent local status endpoint; empty disables it")
 	agentStatusToken := flag.String("agent-status-token", os.Getenv("PROXY_AGENT_STATUS_TOKEN"), "bearer token required when the status endpoint is not loopback")
 	agentTargetVersion := flag.String("agent-target-version", os.Getenv("PROXY_AGENT_TARGET_VERSION"), "desired agent version; agents reporting another version get an upgrade command")
+	updatePubKey := flag.String("update-pubkey", os.Getenv("PROXY_UPDATE_PUBKEY"), "base64 Ed25519 public key used to verify downloaded upgrades; empty falls back to the compiled-in key")
 	agentArtifact := flag.String("agent-artifact", os.Getenv("PROXY_AGENT_ARTIFACT"), "local agent binary served at /__agent__/artifact; when set, agents download updates from the controller by default")
 	agentUpdateURL := flag.String("agent-update-url", os.Getenv("PROXY_AGENT_UPDATE_URL"), "binary download URL sent with the upgrade command")
 	agentUpdateSHA := flag.String("agent-update-sha256", os.Getenv("PROXY_AGENT_UPDATE_SHA256"), "sha256 of the binary at --agent-update-url")
@@ -368,6 +378,11 @@ func main() {
 	server.loginGuard = newLoginGuard()
 	server.nodeDir = nodeDir
 	server.config = config
+	if strings.TrimSpace(*updatePubKey) != "" && config.setting("update_pubkey", "") == "" {
+		if err := config.setSetting("update_pubkey", *updatePubKey); err != nil {
+			log.Printf("warning: 写入升级公钥失败: %v", err)
+		}
+	}
 	server.system = newSystemSampler()
 	server.publicURL = *publicURL
 	freezeDir := filepath.Join(filepath.Dir(configPath), "freezes")
@@ -408,6 +423,16 @@ func main() {
 			server.artifactSize = size
 			log.Printf("[artifact] %s sha256=%s size=%d", *agentArtifact, hash[:16], size)
 		}
+		// 用配置库里的包信息覆盖启动参数：后台装过新包时，重启后仍应生效。
+		if err := server.applyArtifact(
+			config.setting("agent_artifact_path", ""),
+			config.setting("agent_target_version", ""),
+			config.setting("agent_update_signature", ""),
+			config.setting("agent_artifact_sha256", ""),
+		); err != nil {
+			log.Printf("warning: 加载托管 agent 包失败: %v", err)
+		}
+
 		go func() {
 			ticker := time.NewTicker(30 * time.Second)
 			defer ticker.Stop()

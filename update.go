@@ -40,9 +40,14 @@ func parseUpdatePublicKey(raw string) (ed25519.PublicKey, error) {
 	if raw == "" {
 		return nil, nil
 	}
-	decoded, err := base64.StdEncoding.DecodeString(raw)
-	if err != nil {
+	// 64 位十六进制串同时满足 base64 的字符集，会先被 base64 解成 48 字节。
+	// 按长度和字符集先判 hex，避免误判。
+	var decoded []byte
+	var err error
+	if len(raw) == ed25519.PublicKeySize*2 && isHexString(raw) {
 		decoded, err = hex.DecodeString(raw)
+	} else {
+		decoded, err = base64.StdEncoding.DecodeString(raw)
 	}
 	if err != nil {
 		return nil, errors.New("公钥既不是 base64 也不是 hex")
@@ -51,6 +56,20 @@ func parseUpdatePublicKey(raw string) (ed25519.PublicKey, error) {
 		return nil, fmt.Errorf("公钥长度应为 %d 字节，实际 %d", ed25519.PublicKeySize, len(decoded))
 	}
 	return ed25519.PublicKey(decoded), nil
+}
+
+// isHexString 判断是否只由十六进制字符组成。
+func isHexString(raw string) bool {
+	for _, char := range raw {
+		switch {
+		case char >= '0' && char <= '9':
+		case char >= 'a' && char <= 'f':
+		case char >= 'A' && char <= 'F':
+		default:
+			return false
+		}
+	}
+	return raw != ""
 }
 
 // downloadVerified 下载升级包并完成全部校验，返回可以落盘的内容。

@@ -141,7 +141,8 @@ write_unit() {
 		env_lines="EnvironmentFile=${CONF_DIR}/proxy.env
 EnvironmentFile=${CONF_DIR}/secrets.env"
 		exec_args=" --host 127.0.0.1 --port ${PORT}"
-		extra_rw=" /var/log/njust-proxy"
+		# controller 自更新要替换 /opt 下的二进制，同样需要写权限。
+		extra_rw=" ${INSTALL_DIR} /var/log/njust-proxy"
 	fi
 	cat >"$UNIT_PATH" <<EOF
 [Unit]
@@ -156,7 +157,9 @@ User=${RUN_USER}
 Group=${RUN_USER}
 ${env_lines}
 ExecStart=${INSTALL_DIR}/${APP}${exec_args}
-Restart=on-failure
+# 自更新通过正常退出交给 systemd 拉起，因此必须是 always；
+# stop/restart 是显式操作，不会触发这条。
+Restart=always
 RestartSec=3
 LimitNOFILE=65535
 

@@ -35,20 +35,61 @@ jobs:
           fi
           exit "$status"
 
+      # 只在打 tag 发版时准备签名密钥。手动 dispatch 的构建不签名，
+      # 产物供测试用，后台不会把它当成可安装的升级包。
+      - name: Prepare signing key
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${AGENT_SIGNING_KEY}" ]; then
+            echo "::error title=缺少签名私钥::仓库没有配置 AGENT_SIGNING_KEY，无法生成可安装的升级包"
+            exit 1
+          fi
+          # 私钥只在 runner 内存与临时目录出现，步骤结束随 runner 销毁。
+          echo "${AGENT_SIGNING_KEY}" | base64 -d > "$RUNNER_TEMP/signing.pem"
+          chmod 600 "$RUNNER_TEMP/signing.pem"
+          # Ed25519 的 DER SubjectPublicKeyInfo 是 12 字节头加 32 字节公钥。
+          PUB=$(openssl pkey -in "$RUNNER_TEMP/signing.pem" -pubout -outform DER | tail -c 32 | base64 -w0)
+          if [ ${#PUB} -ne 44 ]; then
+            echo "::error title=私钥格式不对::推导出的公钥长度 ${#PUB}，应为 44"
+            exit 1
+          fi
+          echo "PUBKEY=${PUB}" >> "$GITHUB_ENV"
+          echo "公钥 ${PUB}"
+
       - name: Build
         run: |
           set -euo pipefail
           mkdir -p dist
+          # 公钥编译进二进制：部署后不需要再配 --update-pubkey 就能验签。
+          pubkey="${PUBKEY:-}"
           for target in linux/amd64 linux/arm64 windows/amd64; do
             goos="${target%/*}"
             goarch="${target#*/}"
             name="njust-proxy-${goos}-${goarch}"
             if [ "$goos" = "windows" ]; then name="${name}.exe"; fi
             CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
-              go build -trimpath -ldflags "-s -w -X main.version=${GITHUB_REF_NAME}" \
+              go build -trimpath \
+              -ldflags "-s -w -X main.version=${GITHUB_REF_NAME} -X main.defaultUpdatePubKey=${pubkey}" \
               -o "dist/${name}" .
           done
           ls -lh dist
+
+      - name: Sign and write manifest
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          python3 scripts/release_sign.py sign \
+            --dist dist --key "$RUNNER_TEMP/signing.pem" --version "$GITHUB_REF_NAME"
+          cat dist/update-manifest.json
+
+      # 用同一把私钥推导的公钥回验一遍，防止私钥与公钥不一致导致所有节点升级失败。
+      - name: Verify signature round trip
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          openssl pkey -in "$RUNNER_TEMP/signing.pem" -pubout -out "$RUNNER_TEMP/public.pem"
+          python3 scripts/release_sign.py verify --dist dist --public "$RUNNER_TEMP/public.pem"
 
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/')
@@ -57,7 +98,7 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* \
             --title "$GITHUB_REF_NAME" \
-            --notes "Automated build from $GITHUB_SHA"
+            --notes "签名产物，可在后台「版本与更新」中人工确认后安装。"
 
       - name: Keep artifacts for manual dispatch
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}

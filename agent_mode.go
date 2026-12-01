@@ -191,6 +191,9 @@ func (s *proxyServer) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 
 // agentUpdateFor 在 agent 版本与 controller 期望不一致时返回升级指令。
 func (s *proxyServer) agentUpdateFor(agentVersion string) *agentUpdate {
+	s.artifactMu.RLock()
+	defer s.artifactMu.RUnlock()
+
 	if s.agentTargetVersion == "" || agentVersion == s.agentTargetVersion {
 		return nil
 	}
