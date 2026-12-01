@@ -27,6 +27,10 @@ TARGETS="*.njust.edu.cn,202.119.0.0/16"
 ORIGINS="https://course.njust.store,https://course-preview.njust.store"
 PUBLIC_HOST=""
 ADMIN_USER="admin"
+AGENT=0
+CONTROLLER_URL=""
+NODE_ID=""
+NODE_TOKEN=""
 BINARY=""
 ACTION="install"
 SHOW_SECRETS=0
@@ -42,6 +46,10 @@ while [ "$#" -gt 0 ]; do
 	--origins) ORIGINS="$2"; shift 2 ;;
 	--public-host) PUBLIC_HOST="$2"; shift 2 ;;
 	--admin-user) ADMIN_USER="$2"; shift 2 ;;
+	--agent) AGENT=1; shift ;;
+	--controller-url) CONTROLLER_URL="$2"; shift 2 ;;
+	--node-id) NODE_ID="$2"; shift 2 ;;
+	--node-token) NODE_TOKEN="$2"; shift 2 ;;
 	--binary) BINARY="$2"; shift 2 ;;
 	--uninstall) ACTION="uninstall"; shift ;;
 	--show-secrets) SHOW_SECRETS=1; shift ;;
@@ -122,6 +130,19 @@ install_binary() {
 }
 
 write_unit() {
+	local mode="${1:-controller}"
+	local env_lines exec_args extra_rw
+	if [ "$mode" = "agent" ]; then
+		env_lines="EnvironmentFile=${CONF_DIR}/agent.env"
+		exec_args=""
+		# agent 升级要替换 /opt 下的二进制，必须显式放开写权限。
+		extra_rw=" ${INSTALL_DIR}"
+	else
+		env_lines="EnvironmentFile=${CONF_DIR}/proxy.env
+EnvironmentFile=${CONF_DIR}/secrets.env"
+		exec_args=" --host 127.0.0.1 --port ${PORT}"
+		extra_rw=""
+	fi
 	cat >"$UNIT_PATH" <<EOF
 [Unit]
 Description=NJUST go proxy (${APP})
@@ -133,9 +154,8 @@ Wants=network-online.target
 Type=simple
 User=${RUN_USER}
 Group=${RUN_USER}
-EnvironmentFile=${CONF_DIR}/proxy.env
-EnvironmentFile=${CONF_DIR}/secrets.env
-ExecStart=${INSTALL_DIR}/${APP} --host 127.0.0.1 --port ${PORT}
+${env_lines}
+ExecStart=${INSTALL_DIR}/${APP}${exec_args}
 Restart=on-failure
 RestartSec=3
 LimitNOFILE=65535
@@ -145,7 +165,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=${STATE_DIR}
+ReadWritePaths=${STATE_DIR}${extra_rw}
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
@@ -159,6 +179,35 @@ SystemCallArchitectures=native
 WantedBy=multi-user.target
 EOF
 	chmod 0644 "$UNIT_PATH"
+}
+
+ask_admin_restrict() {
+	# 只有真终端才问；curl | bash 时 stdin 是管道，问也读不到。
+	if [ ! -t 0 ] && [ ! -e /dev/tty ]; then
+		return 0
+	fi
+	local answer
+	read -r -p "是否限制后台只允许内网访问（推荐）？[Y/n] " answer </dev/tty || answer="Y"
+	case "${answer:-Y}" in
+	[Nn]*)
+		echo "已跳过：后台仍可从公网访问，请自行确认风险。"
+		return 0
+		;;
+	esac
+
+	cat >"${CONF_DIR}/admin-restrict.nginx.conf" <<'NGINX'
+# 只允许内网访问后台；放进 nginx 对应 server {} 里，或直接 include 本文件。
+location /__admin__/ {
+    allow 127.0.0.1;
+    allow 10.0.0.0/8;
+    allow 172.16.0.0/12;
+    allow 192.168.0.0/16;
+    deny all;
+}
+NGINX
+	chmod 0644 "${CONF_DIR}/admin-restrict.nginx.conf"
+	echo "已生成 ${CONF_DIR}/admin-restrict.nginx.conf"
+	echo "在 nginx 的 server{} 中加入：include ${CONF_DIR}/admin-restrict.nginx.conf;"
 }
 
 if [ "$ACTION" = "uninstall" ]; then
@@ -196,6 +245,54 @@ if [ -z "$BINARY" ]; then
 	echo "没找到 linux-$(detect_arch) 的二进制。" >&2
 	echo "先在仓库里执行 ./deploy/build.sh。" >&2
 	exit 1
+fi
+
+if [ "$AGENT" = "1" ]; then
+	if [ -z "$CONTROLLER_URL" ] || [ -z "$NODE_ID" ] || [ -z "$NODE_TOKEN" ]; then
+		echo "agent 模式需要 --controller-url、--node-id、--node-token" >&2
+		exit 2
+	fi
+
+	echo "==> 创建运行用户与目录"
+	if ! id "$RUN_USER" >/dev/null 2>&1; then
+		useradd --system --home-dir "$STATE_DIR" --shell /usr/sbin/nologin "$RUN_USER"
+	fi
+	install -d -m 0750 -o "$RUN_USER" -g "$RUN_USER" "$STATE_DIR"
+	install -d -m 0755 "$CONF_DIR"
+
+	echo "==> 写入 agent 配置"
+	umask 077
+	cat >"${CONF_DIR}/agent.env" <<EOF
+# agent 只做出网，不保存任何账号或票据。
+PROXY_AGENT_MODE=agent
+PROXY_CONTROLLER_URL=${CONTROLLER_URL}
+PROXY_NODE_ID=${NODE_ID}
+PROXY_NODE_TOKEN=${NODE_TOKEN}
+PROXY_AGENT_STATUS_ADDR=127.0.0.1:8098
+PROXY_AGENT_UPDATE_HOSTS=github.com,objects.githubusercontent.com,release-assets.githubusercontent.com
+# 升级包必须验签，公钥由 controller 下发或在发版时内置：
+# PROXY_AGENT_UPDATE_PUBKEY=
+# 需要 mTLS 时：
+# PROXY_AGENT_TLS_CERT=/etc/njust-proxy/agent.crt
+# PROXY_AGENT_TLS_KEY=/etc/njust-proxy/agent.key
+# PROXY_AGENT_TLS_CA=/etc/njust-proxy/agent-ca.crt
+EOF
+	chmod 0600 "${CONF_DIR}/agent.env"
+	chown root:root "${CONF_DIR}/agent.env"
+
+	echo "==> 安装二进制"
+	install_binary "$BINARY"
+
+	echo "==> 安装 systemd unit（agent）"
+	write_unit agent
+	systemctl daemon-reload
+	systemctl enable --now "$APP"
+
+	echo "==> agent ${NODE_ID} 已启动"
+	echo "    controller：${CONTROLLER_URL}"
+	echo "    本地状态：http://127.0.0.1:8098/status"
+	echo "    查看日志：journalctl -u ${APP} -f"
+	exit 0
 fi
 
 echo "==> 创建运行用户与目录"
@@ -281,6 +378,8 @@ else
 	WAN_URL="https://<你的域名>/__admin__"
 	WAN_NOTE="（先按下一步配好反代；当前只监听 127.0.0.1，公网 IP 直连打不开）"
 fi
+ask_admin_restrict
+
 cat <<EOF
 
 部署完成。

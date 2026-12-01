@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -87,6 +89,18 @@ type proxyServer struct {
 	maxSessions   int
 
 	limiter *limiter
+	// 白名单可在后台增删：policyPtr 指向当前生效的策略，替换是原子的。
+	policyPtr     atomic.Pointer[proxyPolicy]
+	allowlist     *allowlistStore
+	adminSessions *adminSessionStore
+	nodeDir       *nodeDirectory
+	// publicURL 是 controller 对外地址，用于生成 agent 的一键安装命令。
+	publicURL string
+	freezes   *freezeArchive
+	loginGuard    *loginGuard
+	// 学号与节点的令牌桶：超出速率时排队，不直接丢弃。
+	accountLimiter *queueLimiter
+	nodeLimiter    *queueLimiter
 	store   *sessionStore
 	metrics *metrics
 
@@ -96,6 +110,18 @@ type proxyServer struct {
 	// trustProxyHeaders 为真时才认 X-Forwarded-For / X-Real-IP：
 	// 前面没有自己的反代时，这两个头是客户端随便写的，不能用来标识来源。
 	trustProxyHeaders bool
+
+	// 多出口模式：nodes 非空时，上游请求优先交给 agent 执行。
+	// 凭据、CookieJar、登录状态机仍然只在这个进程里。
+	nodes      *nodeRegistry
+	agentToken string
+	// nodeTokens 给每个节点单独的令牌；不在表里的节点回落到 agentToken。
+	nodeTokens map[string]string
+	// 升级下发：配置了目标版本与包地址时，版本不一致的 agent 会收到升级指令。
+	agentTargetVersion string
+	agentUpdateURL     string
+	agentUpdateSHA     string
+	agentUpdateSig     string
 
 	mu       sync.RWMutex
 	sessions map[string]*proxySession
@@ -111,6 +137,7 @@ type proxyServer struct {
 
 type proxySession struct {
 	id           string
+	owner        *proxyServer
 	client       *http.Client
 	policy       *proxyPolicy
 	jar          *trackingJar
@@ -197,17 +224,75 @@ func main() {
 	allowedTargetPorts := flag.String("allowed-target-ports", os.Getenv("PROXY_ALLOWED_TARGET_PORTS"), "comma-separated ports allowed for wildcard/CIDR target rules (default "+defaultAllowedTargetPorts+")")
 	storeFile := flag.String("store-file", envOr("PROXY_STORE_FILE", "data/proxy-sessions.db"), "SQLite session store file; empty disables persistence")
 	storeKey := flag.String("store-key", os.Getenv("PROXY_STORE_KEY"), "AES-256 key (32 bytes, base64 or hex) used to encrypt the session store")
+	publicURL := flag.String("public-url", os.Getenv("PROXY_PUBLIC_URL"), "controller public base URL used in generated agent install commands")
+	nodeDirFile := flag.String("node-dir-file", os.Getenv("PROXY_NODE_DIR_FILE"), "node directory file (create/enable/disable nodes); empty derives from --store-file")
+	allowlistFile := flag.String("allowlist-file", os.Getenv("PROXY_ALLOWLIST_FILE"), "file storing allowlist entries added from the admin panel; empty derives from --store-file")
 	storePlaintext := flag.Bool("store-plaintext", os.Getenv("PROXY_STORE_PLAINTEXT") == "1", "allow writing the session store without encryption (not recommended)")
 	maxSessions := flag.Int("max-sessions", intEnv("PROXY_MAX_SESSIONS", defaultMaxSessions), "maximum in-memory sessions (LRU eviction)")
 	maxStoreEntries := flag.Int("max-store-entries", intEnv("PROXY_MAX_STORE_ENTRIES", defaultMaxStoreEntries), "maximum persisted credential entries")
-	rateLimit := flag.Int("rate-limit", intEnv("PROXY_RATE_LIMIT_PER_MINUTE", 120), "per-session requests per minute; 0 disables")
-	maxInFlight := flag.Int("max-in-flight", intEnv("PROXY_MAX_IN_FLIGHT", 64), "global concurrent upstream requests; 0 disables")
+	// 会话限流只防"单个浏览器瞬间刷爆"，不是防同一个人：换浏览器就是新会话，
+	// 按学号限流才是真正按用户算的。默认给到 10 次/秒，正常操作碰不到。
+	rateLimit := flag.Int("rate-limit", intEnv("PROXY_RATE_LIMIT_PER_MINUTE", 600), "per-session requests per minute; 0 disables")
+	maxInFlight := flag.Int("max-in-flight", intEnv("PROXY_MAX_IN_FLIGHT", 128), "global concurrent upstream requests; 0 disables")
+	accountRate := flag.Int("account-rate-limit", intEnv("PROXY_ACCOUNT_RATE_LIMIT", 5), "per-student requests per second; extra requests queue instead of failing; 0 disables")
+	accountBurst := flag.Int("account-burst", intEnv("PROXY_ACCOUNT_BURST", 10), "per-student burst capacity")
+	nodeRate := flag.Int("node-rate-limit", intEnv("PROXY_NODE_RATE_LIMIT", 5), "per-agent requests per second; extra requests queue instead of failing; 0 disables")
+	nodeBurst := flag.Int("node-burst", intEnv("PROXY_NODE_BURST", 10), "per-agent burst capacity")
+	queueMaxWait := durationEnv("PROXY_QUEUE_MAX_WAIT", 20*time.Second)
 	adminUser := flag.String("admin-user", os.Getenv("PROXY_ADMIN_USER"), "admin panel username")
 	adminPass := flag.String("admin-password", os.Getenv("PROXY_ADMIN_PASSWORD"), "admin panel password")
+	agentMode := flag.String("agent-mode", os.Getenv("PROXY_AGENT_MODE"), "controller | agent; empty keeps the single-process mode")
+	controllerURL := flag.String("controller-url", os.Getenv("PROXY_CONTROLLER_URL"), "controller base URL (agent mode)")
+	nodeID := flag.String("node-id", os.Getenv("PROXY_NODE_ID"), "node id of this agent (agent mode)")
+	nodeToken := flag.String("node-token", os.Getenv("PROXY_NODE_TOKEN"), "shared token for agent registration (both modes)")
+	nodeTokens := flag.String("node-tokens", os.Getenv("PROXY_NODE_TOKENS"), "per-node tokens, comma separated id:token; takes precedence over --node-token")
+	agentStatusAddr := flag.String("agent-status-addr", envOr("PROXY_AGENT_STATUS_ADDR", "127.0.0.1:8098"), "agent local status endpoint; empty disables it")
+	agentStatusToken := flag.String("agent-status-token", os.Getenv("PROXY_AGENT_STATUS_TOKEN"), "bearer token required when the status endpoint is not loopback")
+	agentTargetVersion := flag.String("agent-target-version", os.Getenv("PROXY_AGENT_TARGET_VERSION"), "desired agent version; agents reporting another version get an upgrade command")
+	agentUpdateURL := flag.String("agent-update-url", os.Getenv("PROXY_AGENT_UPDATE_URL"), "binary download URL sent with the upgrade command")
+	agentUpdateSHA := flag.String("agent-update-sha256", os.Getenv("PROXY_AGENT_UPDATE_SHA256"), "sha256 of the binary at --agent-update-url")
+	agentUpdateSig := flag.String("agent-update-signature", os.Getenv("PROXY_AGENT_UPDATE_SIGNATURE"), "base64 Ed25519 signature of the upgrade package (controller side)")
+	agentUpdatePubKey := flag.String("agent-update-pubkey", os.Getenv("PROXY_AGENT_UPDATE_PUBKEY"), "base64 Ed25519 public key used to verify upgrade packages (agent side)")
+	agentUpdateHosts := flag.String("agent-update-hosts", envOr("PROXY_AGENT_UPDATE_HOSTS", "github.com,objects.githubusercontent.com,release-assets.githubusercontent.com"), "comma separated hosts allowed to serve upgrade packages (agent side)")
+	agentTLSCert := flag.String("agent-tls-cert", os.Getenv("PROXY_AGENT_TLS_CERT"), "client certificate for mTLS to the controller (agent side)")
+	agentTLSKey := flag.String("agent-tls-key", os.Getenv("PROXY_AGENT_TLS_KEY"), "private key paired with --agent-tls-cert")
+	agentTLSCA := flag.String("agent-tls-ca", os.Getenv("PROXY_AGENT_TLS_CA"), "CA bundle used to verify the controller certificate")
+	agentAllowDowngrade := flag.Bool("agent-allow-downgrade", os.Getenv("PROXY_AGENT_ALLOW_DOWNGRADE") == "1", "allow installing an older agent version")
 	trustProxyHeaders := flag.Bool("trust-proxy-headers", os.Getenv("PROXY_TRUST_PROXY_HEADERS") == "1", "trust X-Forwarded-For / X-Real-IP from a local reverse proxy")
 	credentialTTL := durationEnv("PROXY_CREDENTIAL_TTL", defaultCredentialTTL)
 	sessionTTL := durationEnv("PROXY_SESSION_TTL", defaultSessionTTL)
 	flag.Parse()
+
+	if strings.EqualFold(*agentMode, "agent") {
+		agentCtx, stopAgent := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stopAgent()
+		publicKey, err := parseUpdatePublicKey(*agentUpdatePubKey)
+		if err != nil {
+			log.Fatal(err)
+		}
+		config := agentConfig{
+			ControllerURL: *controllerURL,
+			NodeID:        *nodeID,
+			Token:         *nodeToken,
+			Version:       version,
+			StatusAddr:    *agentStatusAddr,
+			StatusToken:   *agentStatusToken,
+			UpdatePolicy: updatePolicy{
+				PublicKey:      publicKey,
+				AllowedHosts:   splitList(*agentUpdateHosts),
+				AllowDowngrade: *agentAllowDowngrade,
+			},
+			TLSCert: *agentTLSCert,
+			TLSKey:  *agentTLSKey,
+			TLSCA:   *agentTLSCA,
+		}
+		runtime := newAgentRuntime(config)
+		log.Printf("agent mode: node=%s controller=%s", config.NodeID, parseNodeURL(config.ControllerURL))
+		if err := runAgentLoop(agentCtx, config, runtime, log.Default()); err != nil && !errors.Is(err, context.Canceled) {
+			log.Fatal(err)
+		}
+		return
+	}
 
 	policy, err := newProxyPolicyWithPorts(*allowedTargets, *allowedOrigins, *allowedTargetPorts)
 	if err != nil {
@@ -215,6 +300,36 @@ func main() {
 	}
 	if len(policy.allowedTargets) == 0 && len(policy.allowedSuffixes) == 0 && len(policy.allowedCIDRs) == 0 {
 		log.Printf("warning: no allowed targets configured, all proxy requests will be rejected")
+	}
+
+	allowlistPath := *allowlistFile
+	if allowlistPath == "" {
+		if *storeFile != "" {
+			allowlistPath = filepath.Join(filepath.Dir(*storeFile), "allowlist.json")
+		} else {
+			allowlistPath = "data/allowlist.json"
+		}
+	}
+	allowlist := newAllowlistStore(allowlistPath, splitList(*allowedTargets), *allowedOrigins, *allowedTargetPorts)
+	if err := allowlist.load(); err != nil {
+		log.Fatal(err)
+	}
+	policy, err = allowlist.build()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	nodeDirPath := *nodeDirFile
+	if nodeDirPath == "" {
+		if *storeFile != "" {
+			nodeDirPath = filepath.Join(filepath.Dir(*storeFile), "nodes.json")
+		} else {
+			nodeDirPath = "data/nodes.json"
+		}
+	}
+	nodeDir := newNodeDirectory(nodeDirPath)
+	if err := nodeDir.load(); err != nil {
+		log.Fatal(err)
 	}
 
 	key, err := parseStoreKey(*storeKey)
@@ -235,6 +350,19 @@ func main() {
 	server.maxSessions = *maxSessions
 	server.store = store
 	server.limiter = newLimiter(*rateLimit, *maxInFlight)
+	server.policyPtr.Store(policy)
+	server.allowlist = allowlist
+	server.adminSessions = newAdminSessionStore()
+	server.loginGuard = newLoginGuard()
+	server.nodeDir = nodeDir
+	server.publicURL = *publicURL
+	freezeDir := filepath.Join(filepath.Dir(nodeDirPath), "freezes")
+	server.freezes = newFreezeArchive(freezeDir)
+	if err := server.freezes.load(); err != nil {
+		log.Printf("warning: 冻结归档加载失败: %v", err)
+	}
+	server.accountLimiter = newQueueLimiter(*accountRate, *accountBurst, queueMaxWait)
+	server.nodeLimiter = newQueueLimiter(*nodeRate, *nodeBurst, queueMaxWait)
 	server.adminUser = *adminUser
 	server.adminPass = *adminPass
 	server.trustProxyHeaders = *trustProxyHeaders
@@ -244,11 +372,43 @@ func main() {
 	go server.cleanupLoop()
 	go server.checkpointLoop(ctx)
 
+	if strings.EqualFold(*agentMode, "controller") {
+		if *nodeToken == "" {
+			log.Fatal("controller 模式需要 --node-token（agent 与 controller 共用的注册令牌）")
+		}
+		server.nodes = newNodeRegistry()
+		server.agentToken = *nodeToken
+		server.nodeTokens = parseNodeTokens(*nodeTokens)
+		server.agentTargetVersion = *agentTargetVersion
+		server.agentUpdateURL = *agentUpdateURL
+		server.agentUpdateSHA = *agentUpdateSHA
+		server.agentUpdateSig = *agentUpdateSig
+		go func() {
+			ticker := time.NewTicker(30 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case now := <-ticker.C:
+					if removed := server.nodes.Cleanup(now); len(removed) > 0 {
+						log.Printf("[nodes] 移除失联节点: %s", strings.Join(removed, ", "))
+					}
+				}
+			}
+		}()
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/__proxy__/health", server.handleHealth)
 	mux.HandleFunc("/__proxy__/session", server.handleSession)
 	mux.HandleFunc("/__proxy__/request", server.handleRequest)
 	server.registerAdminRoutes(mux)
+	if server.nodes != nil {
+		mux.HandleFunc("/__agent__/poll", server.handleAgentPoll)
+		mux.HandleFunc("/__agent__/result", server.handleAgentResult)
+		mux.HandleFunc("/__agent__/started", server.handleAgentStarted)
+	}
 
 	address := fmt.Sprintf("%s:%d", *host, *port)
 	stats := store.stats()
@@ -461,6 +621,20 @@ func (s *proxyServer) handleRequest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	session.requests.Add(1)
+
+	// 学号限流：超出速率就排队等令牌，而不是直接 429。
+	// 同一学号换浏览器就是新会话，只靠会话限流挡不住。
+	if s.accountLimiter != nil {
+		if _, _, account := session.meta(); account != "" {
+			if err := s.accountLimiter.Wait(r.Context(), account, 0, 0); err != nil {
+				outcome = "rate_limited"
+				if errors.Is(err, errQueueTimeout) {
+					writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "该学号请求过多，排队超时，请重试"})
+				}
+				return
+			}
+		}
+	}
 	// 目标站看到的 UA 更准确（客户端可能给每个目标单独设置），顺手更新。
 	if agent := headerValue(envelope.Headers, "user-agent"); agent != "" {
 		session.setMeta("", agent)
@@ -483,13 +657,18 @@ func (s *proxyServer) handleRequest(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusGatewayTimeout, map[string]string{"error": "上游响应超时"})
 		default:
 			outcome = "upstream_error"
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "代理请求失败"})
+			// 不回退、不自动重试：失败就把决定权交给用户，重试会落到别的节点。
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "代理请求失败，请重试"})
 		}
 		return
 	}
 	status = response.StatusCode
 	// 只有「冻结/拦截 + 出口 IP」的冻结页才算被风控；403/429 与登录页都另有归类。
 	flagged = detectFrozenPage(response.Body)
+	if flagged {
+		// 命中冻结页：原文落盘，后台可查「哪个会话、什么时候、哪个出口」。
+		s.recordFreeze(session, rawURL, "", status, response.Body)
+	}
 	switch {
 	case flagged:
 		outcome = "upstream_blocked"
@@ -848,12 +1027,13 @@ func (s *proxyServer) newProxySession() *proxySession {
 	jar := newTrackingJar()
 	now := time.Now()
 	return &proxySession{
+		owner: s,
 		client: &http.Client{
 			Jar:       jar,
 			Transport: s.transport,
 			Timeout:   40 * time.Second,
 		},
-		policy:       s.policy,
+		policy:       s.currentPolicy(),
 		jar:          jar,
 		createdAt:    now,
 		lastAccessAt: now,
@@ -874,7 +1054,7 @@ func (s *proxySession) hasActiveLogin() bool {
 func (s *proxySession) cookieScopes() []*url.URL {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	scopes := append([]*url.URL(nil), s.policy.targetURLs...)
+	scopes := append([]*url.URL(nil), s.activePolicy().targetURLs...)
 	for _, scope := range s.visited {
 		scopes = append(scopes, scope)
 	}
@@ -897,8 +1077,14 @@ type upstreamResponse struct {
 }
 
 func (s *proxySession) send(method string, targetURL *url.URL, headers map[string]string, bodyBytes []byte, followRedirects bool) (*upstreamResponse, error) {
-	if err := s.policy.checkTarget(targetURL); err != nil {
+	if err := s.activePolicy().checkTarget(targetURL); err != nil {
 		return nil, err
+	}
+	// 多出口模式：有可用节点就交给它执行，本机不再直连上游。
+	if s.owner != nil && s.owner.nodes != nil {
+		if node := s.owner.nodes.Pick(s.id); node != nil {
+			return s.owner.sendViaNode(context.Background(), s, method, targetURL, headers, bodyBytes, followRedirects)
+		}
 	}
 
 	var body io.Reader
@@ -926,7 +1112,7 @@ func (s *proxySession) send(method string, targetURL *url.URL, headers map[strin
 		if len(via) > maxRedirects {
 			return fmt.Errorf("stopped after %d redirects", maxRedirects)
 		}
-		if err := s.policy.checkTarget(req.URL); err != nil {
+		if err := s.activePolicy().checkTarget(req.URL); err != nil {
 			return err
 		}
 		// 一旦跳到别的源，就不再带客户端自己给的凭据；Cookie 罐按新站点另行附加。
@@ -1246,7 +1432,7 @@ func (s *proxyServer) applyCORSHeaders(w http.ResponseWriter, r *http.Request) b
 
 	headers := w.Header()
 	headers.Add("Vary", "Origin")
-	if !s.policy.allowsOrigin(origin) {
+	if !s.currentPolicy().allowsOrigin(origin) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "来源不被允许"})
 		return false
 	}
@@ -1256,4 +1442,60 @@ func (s *proxyServer) applyCORSHeaders(w http.ResponseWriter, r *http.Request) b
 	headers.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 	headers.Set("Access-Control-Allow-Headers", "Content-Type")
 	return true
+}
+
+// activePolicy 返回本次会话当前应使用的白名单。
+func (s *proxySession) activePolicy() *proxyPolicy {
+	if s.owner != nil {
+		return s.owner.currentPolicy()
+	}
+	return s.policy
+}
+
+// currentPolicy 返回当前生效的白名单策略；后台增删后指向新对象。
+func (s *proxyServer) currentPolicy() *proxyPolicy {
+	if policy := s.policyPtr.Load(); policy != nil {
+		return policy
+	}
+	return s.policy
+}
+
+// authenticateNode 校验 agent 身份：目录里登记过的节点优先，没登记时回落到共享令牌。
+func (s *proxyServer) authenticateNode(id, token string) error {
+	if s.nodeDir != nil {
+		if record := s.nodeDir.Get(id); record != nil {
+			_, err := s.nodeDir.Authenticate(id, token)
+			return err
+		}
+	}
+	expected := s.expectedNodeToken(id)
+	if expected == "" || subtle.ConstantTimeCompare([]byte(token), []byte(expected)) != 1 {
+		return errors.New("节点 token 不正确")
+	}
+	return nil
+}
+
+// expectedNodeToken 返回某个节点应使用的令牌：优先按节点独立配置，其次回落共享令牌。
+func (s *proxyServer) expectedNodeToken(nodeID string) string {
+	if token, ok := s.nodeTokens[nodeID]; ok {
+		return token
+	}
+	return s.agentToken
+}
+
+// parseNodeTokens 解析 `id:token,id2:token2`，格式错误的项直接忽略。
+func parseNodeTokens(raw string) map[string]string {
+	tokens := make(map[string]string)
+	for _, item := range strings.Split(raw, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		id, token, ok := strings.Cut(item, ":")
+		if !ok || strings.TrimSpace(id) == "" || strings.TrimSpace(token) == "" {
+			continue
+		}
+		tokens[strings.TrimSpace(id)] = strings.TrimSpace(token)
+	}
+	return tokens
 }

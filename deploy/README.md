@@ -64,3 +64,21 @@ sudo systemctl restart njust-proxy
 ```
 
 **密码可以重置，`PROXY_STORE_KEY` 不行**：密钥一换，旧凭据库全部解不开。`--show-secrets` 会把它一起打出来，注意别外传。
+
+## 多出口（可选）
+
+需要多个出口 IP 时，一台跑 controller，其余跑 agent。部署命令相同，加参数区分角色：
+
+```bash
+# controller（原机器，凭据库仍在这里）
+njust-proxy --agent-mode=controller --node-token=<共享令牌> ...
+
+# agent（任意出网机器，不需要 store 与白名单配置）
+njust-proxy --agent-mode=agent --controller-url https://proxy-sh.njust.store \
+  --node-id bj-1 --node-token <共享令牌>
+```
+
+上游返回冻结页（「冻结」「拦截」+ IPv4）时，controller 会把该节点标记为降级，冷却 10 分钟。
+细节见 `docs/多出口模式.md`。
+
+反代注意：`/__agent__/poll` 是 25 秒长轮询，`proxy_read_timeout` 要大于 30 秒。

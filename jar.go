@@ -236,3 +236,25 @@ func (j *trackingJar) clear() {
 	j.jar = jar
 	j.items = make(map[string]storedCookie)
 }
+
+// cookiesFor 返回当前罐里会发给 target 的 cookie（按标准库的域/路径规则）。
+//
+// 节点模式下 Cookie 不再由 http.Client 自动附加，改由 controller 显式拼成
+// 请求头下发给 agent。
+func (j *trackingJar) cookiesFor(target *url.URL) []*http.Cookie {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.jar.Cookies(target)
+}
+
+// setFromHeader 把 Set-Cookie 响应头写回罐里。
+//
+// 逐跳处理重定向时必须每跳都写：CAS 登录链上的票据分布在不同跳里，漏掉
+// 任何一跳都会导致后面拿不到登录态。
+func (j *trackingJar) setFromHeader(target *url.URL, lines []string) {
+	if len(lines) == 0 {
+		return
+	}
+	response := &http.Response{Header: http.Header{"Set-Cookie": append([]string(nil), lines...)}}
+	j.SetCookies(target, response.Cookies())
+}

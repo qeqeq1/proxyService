@@ -1,0 +1,191 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+)
+
+// adminNode 是后台节点表的一行：目录信息 + 在线运行时状态。
+type adminNode struct {
+	ID        string `json:"id"`
+	Name      string `json:"name,omitempty"`
+	Pool      string `json:"pool,omitempty"`
+	Note      string `json:"note,omitempty"`
+	Enabled   bool   `json:"enabled"`
+	Online    bool   `json:"online"`
+	State     string `json:"state,omitempty"`
+	PublicIP  string `json:"publicIp,omitempty"`
+	Version   string `json:"version,omitempty"`
+	RateLimit int    `json:"rateLimit,omitempty"`
+	Freezes   int64  `json:"freezes"`
+	Tasks     int64  `json:"tasks"`
+	Errors    int64  `json:"errors"`
+	Inflight  int    `json:"inflight"`
+	LastSeen  string `json:"lastSeen,omitempty"`
+	Drain     string `json:"drainUntil,omitempty"`
+}
+
+func (s *proxyServer) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+
+	rows := make(map[string]*adminNode)
+	if s.nodes != nil {
+		for _, info := range s.nodes.Snapshot() {
+			rows[info.ID] = &adminNode{
+				ID:       info.ID,
+				Online:   true,
+				State:    info.State,
+				PublicIP: info.PublicIP,
+				Version:  info.Version,
+				Pool:     info.Pool,
+				Freezes:  info.Freezes,
+				Tasks:    info.Tasks,
+				Errors:   info.Errors,
+				Inflight: info.Inflight,
+				LastSeen: info.LastSeen,
+				Drain:    info.DrainUntil,
+			}
+		}
+	}
+	if s.nodeDir != nil {
+		for _, record := range s.nodeDir.PublicList() {
+			row, ok := rows[record.ID]
+			if !ok {
+				row = &adminNode{ID: record.ID}
+				rows[record.ID] = row
+			}
+			row.Name = record.Name
+			row.Pool = record.Pool
+			row.Note = record.Note
+			row.Enabled = record.Enabled
+			row.RateLimit = record.RateLimit
+		}
+	}
+
+	list := make([]adminNode, 0, len(rows))
+	for _, row := range rows {
+		list = append(list, *row)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
+	writeJSON(w, http.StatusOK, map[string]any{"nodes": list})
+}
+
+// handleAdminNodeAction 处理节点的创建、重置令牌、启停、改参数和删除。
+func (s *proxyServer) handleAdminNodeAction(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if s.nodeDir == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "节点目录未启用"})
+		return
+	}
+
+	var request struct {
+		Action    string `json:"action"`
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		Pool      string `json:"pool"`
+		Note      string `json:"note"`
+		Enabled   *bool  `json:"enabled"`
+		RateLimit *int   `json:"rateLimit"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&request); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求体不是合法 JSON"})
+		return
+	}
+
+	switch request.Action {
+	case "create":
+		token, err := s.nodeDir.Create(request.ID, request.Name, request.Pool)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeAuditTrail("node_create", s.adminUser, request.ID)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"token":   token,
+			"id":      request.ID,
+			"command": s.agentInstallCommand(r, request.ID, token),
+		})
+	case "rotate":
+		token, err := s.nodeDir.Rotate(request.ID)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeAuditTrail("node_rotate", s.adminUser, request.ID)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"token":   token,
+			"id":      request.ID,
+			"command": s.agentInstallCommand(r, request.ID, token),
+		})
+	case "delete":
+		if err := s.nodeDir.Delete(request.ID); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if s.nodes != nil {
+			s.nodes.Remove(request.ID)
+		}
+		writeAuditTrail("node_delete", s.adminUser, request.ID)
+		writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})
+	case "update", "enable", "disable":
+		update := nodeUpdate{
+			Name:      &request.Name,
+			Pool:      &request.Pool,
+			Note:      &request.Note,
+			Enabled:   request.Enabled,
+			RateLimit: request.RateLimit,
+		}
+		if request.Action == "enable" {
+			enabled := true
+			update.Enabled = &enabled
+		}
+		if request.Action == "disable" {
+			enabled := false
+			update.Enabled = &enabled
+		}
+		if err := s.nodeDir.Update(request.ID, update); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		// 禁用立刻生效：在线节点当场摘掉，不等下一次心跳。
+		if request.Enabled != nil && !*request.Enabled && s.nodes != nil {
+			s.nodes.Remove(request.ID)
+		}
+		writeAuditTrail("node_"+request.Action, s.adminUser, request.ID)
+		writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "未知的 action"})
+	}
+}
+
+// agentInstallCommand 生成一条可直接粘贴的安装命令。
+//
+// 控制器地址优先用 --public-url；没配置时按当前请求推断，避免生成 127.0.0.1。
+// 脚本走镜像前缀：agent 所在网络通常打不开 raw.githubusercontent.com。
+func (s *proxyServer) agentInstallCommand(r *http.Request, id, token string) string {
+	base := strings.TrimRight(s.publicURL, "/")
+	if base == "" {
+		scheme := "http"
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			scheme = "https"
+		}
+		base = scheme + "://" + r.Host
+	}
+
+	const script = "https://gh-proxy.com/https://raw.githubusercontent.com/qeqeq1/proxyService/main/deploy/bootstrap.sh"
+	return fmt.Sprintf(
+		`curl -fsSL "%s" | sudo bash -s -- --agent --controller-url %s --node-id %s --node-token %s`,
+		script, base, id, token,
+	)
+}
