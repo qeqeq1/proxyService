@@ -54,6 +54,9 @@ func (s *proxyServer) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/__admin__/api/settings", s.handleAdminSettings)
 	mux.HandleFunc("/__admin__/api/credentials", s.handleAdminCredentials)
 	mux.HandleFunc("/__admin__/api/system", s.handleAdminSystem)
+	mux.HandleFunc("/__admin__/api/update", s.handleAdminUpdateInfo)
+	mux.HandleFunc("/__admin__/api/update/check", s.handleAdminUpdateCheck)
+	mux.HandleFunc("/__admin__/api/update/apply", s.handleAdminUpdateApply)
 	mux.HandleFunc("/__admin__/api/freezes/body", s.handleAdminFreezeBody)
 	mux.HandleFunc("/__admin__/login", s.handleAdminLogin)
 	mux.HandleFunc("/__admin__/assets/", s.handleAdminAsset)
@@ -114,7 +117,8 @@ func (s *proxyServer) handleAdminMetrics(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusOK, metricsSnapshot{})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.metrics.snapshot())
+	// 跨度由前端切换；不认识的值在 snapshot 里回落到 1 小时。
+	writeJSON(w, http.StatusOK, s.metrics.snapshot(r.URL.Query().Get("range")))
 }
 
 func (s *proxyServer) handleAdminSessions(w http.ResponseWriter, r *http.Request) {

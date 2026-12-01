@@ -11,8 +11,11 @@ import (
 )
 
 const (
-	// 趋势图保留最近 60 分钟，够看「最近一小时有没有异常」。
-	metricWindowMinutes = 60
+	// 趋势图分三层保留：分钟级看近 3 小时，10 分钟级看近 24 小时，
+	// 小时级看近 7 天。再长的跨度只降粒度，不增加内存。
+	metricWindowMinutes = 180
+	metricTenWindow     = 144
+	metricHourWindow    = 168
 	// 延时样本用固定大小环形缓冲：算 p50/p95 需要原始值，
 	// 但没必要留全部请求，512 条足够稳。
 	latencySampleSize = 512
@@ -23,7 +26,8 @@ const (
 )
 
 type metricBucket struct {
-	Minute     time.Time
+	// Start 是桶的起点，粒度由所在层决定（1 分钟 / 10 分钟 / 1 小时）。
+	Start      time.Time
 	Requests   int
 	Errors     int
 	Timeouts   int
@@ -59,8 +63,10 @@ type targetMetric struct {
 // 刻意只记聚合值：不存 URL、不存 query、不存响应内容，也不存任何用户身份。
 // 「被拉黑」这类判断只看状态码和几个页面特征词，够运维定位问题即可。
 type metrics struct {
-	mu         sync.Mutex
-	buckets    []metricBucket
+	mu            sync.Mutex
+	minuteBuckets []metricBucket
+	tenBuckets    []metricBucket
+	hourBuckets   []metricBucket
 	latencies  []int64
 	latencyPos int
 	outcomes   map[string]int64
@@ -89,20 +95,32 @@ func (m *metrics) observe(outcome string, host string, path string, status int, 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	bucket := m.bucketForLocked(now)
-	bucket.Requests++
-	bucket.LatencySum += elapsed
-	if elapsed > bucket.LatencyMax {
-		bucket.LatencyMax = elapsed
-	}
-	if outcome != "ok" {
-		bucket.Errors++
-	}
-	if outcome == "upstream_timeout" {
-		bucket.Timeouts++
+	// 一次请求同时记入三层，各层按自己的粒度聚合。
+	m.minuteBuckets, _ = advanceBucket(m.minuteBuckets, time.Minute, metricWindowMinutes, now)
+	m.tenBuckets, _ = advanceBucket(m.tenBuckets, 10*time.Minute, metricTenWindow, now)
+	m.hourBuckets, _ = advanceBucket(m.hourBuckets, time.Hour, metricHourWindow, now)
+
+	for _, bucket := range []*metricBucket{
+		&m.minuteBuckets[len(m.minuteBuckets)-1],
+		&m.tenBuckets[len(m.tenBuckets)-1],
+		&m.hourBuckets[len(m.hourBuckets)-1],
+	} {
+		bucket.Requests++
+		bucket.LatencySum += elapsed
+		if elapsed > bucket.LatencyMax {
+			bucket.LatencyMax = elapsed
+		}
+		if outcome != "ok" {
+			bucket.Errors++
+		}
+		if outcome == "upstream_timeout" {
+			bucket.Timeouts++
+		}
+		if flagged {
+			bucket.Flagged++
+		}
 	}
 	if flagged {
-		bucket.Flagged++
 		m.flagged++
 		m.flaggedAt = now
 	}
@@ -147,15 +165,59 @@ func (m *metrics) observe(outcome string, host string, path string, status int, 
 	}
 }
 
-func (m *metrics) bucketForLocked(now time.Time) *metricBucket {
-	minute := now.Truncate(time.Minute)
-	if len(m.buckets) == 0 || !m.buckets[len(m.buckets)-1].Minute.Equal(minute) {
-		m.buckets = append(m.buckets, metricBucket{Minute: minute})
-		if len(m.buckets) > metricWindowMinutes {
-			m.buckets = m.buckets[len(m.buckets)-metricWindowMinutes:]
+// advanceBucket 把桶推进到当前时刻并返回新的切片。
+//
+// 调用方必须接收返回的切片：append 可能重新分配底层数组，旧指针会悬空。
+func advanceBucket(buckets []metricBucket, size time.Duration, limit int, now time.Time) ([]metricBucket, *metricBucket) {
+	start := now.Truncate(size)
+	if len(buckets) == 0 || !buckets[len(buckets)-1].Start.Equal(start) {
+		buckets = append(buckets, metricBucket{Start: start})
+		if len(buckets) > limit {
+			buckets = buckets[len(buckets)-limit:]
 		}
 	}
-	return &m.buckets[len(m.buckets)-1]
+	return buckets, &buckets[len(buckets)-1]
+}
+
+// metricRange 描述一次查询：横轴粒度、点数、标签格式。
+type metricRange struct {
+	Key    string
+	Size   time.Duration
+	Points int
+	// Axis 是横轴标签的 Go 时间格式；Tooltip 用更完整的格式。
+	Axis    string
+	Tooltip string
+}
+
+// metricRanges 是后台可选的跨度。粒度随跨度变粗，点数控制在 36 到 180 之间，
+// 既保证曲线形状，又不让前端画上千个点。
+var metricRanges = map[string]metricRange{
+	"30m": {"30m", time.Minute, 30, "15:04", "01-02 15:04"},
+	"1h":  {"1h", time.Minute, 60, "15:04", "01-02 15:04"},
+	"6h":  {"6h", 10 * time.Minute, 36, "15:04", "01-02 15:04"},
+	"12h": {"12h", 10 * time.Minute, 72, "15:04", "01-02 15:04"},
+	"24h": {"24h", 10 * time.Minute, 144, "15:04", "01-02 15:04"},
+	"3d":  {"3d", time.Hour, 72, "01-02 15时", "01-02 15:00"},
+	"7d":  {"7d", time.Hour, 168, "01-02", "01-02 15:00"},
+}
+
+// resolveMetricRange 把查询参数映射到跨度；不认识的值回落到 1 小时。
+func resolveMetricRange(key string) metricRange {
+	if parsed, ok := metricRanges[key]; ok {
+		return parsed
+	}
+	return metricRanges["1h"]
+}
+
+// bucketsFor 返回该跨度对应的桶层。
+func (m *metrics) bucketsFor(size time.Duration) []metricBucket {
+	if size < 10*time.Minute {
+		return m.minuteBuckets
+	}
+	if size < time.Hour {
+		return m.tenBuckets
+	}
+	return m.hourBuckets
 }
 
 func (m *metrics) addLatencyLocked(ms int64) {
@@ -169,6 +231,8 @@ func (m *metrics) addLatencyLocked(ms int64) {
 
 type seriesPoint struct {
 	Minute   string `json:"minute"`
+	// At 是 tooltip 用的完整时刻；轴标签受宽度限制，用侵入性更小的格式。
+	At       string `json:"at"`
 	Requests int    `json:"requests"`
 	Errors   int    `json:"errors"`
 	Timeouts int    `json:"timeouts"`
@@ -194,6 +258,7 @@ type targetRow struct {
 }
 
 type metricsSnapshot struct {
+	Range      string         `json:"range"`
 	Series     []seriesPoint  `json:"series"`
 	Events     []errorEvent   `json:"events"`
 	Latency    latencyStats   `json:"latency"`
@@ -207,24 +272,29 @@ type metricsSnapshot struct {
 	TotalError int64          `json:"totalErrors"`
 }
 
-// snapshot 生成后台要的完整视图：连续 60 分钟的时间序列（缺的分钟补 0），
+// snapshot 生成后台要的完整视图：按请求跨度输出的时间序列（缺的桶补 0），
 // 延时分布，异常分类，以及按目标聚合的健康情况。
-func (m *metrics) snapshot() metricsSnapshot {
+func (m *metrics) snapshot(rangeKey string) metricsSnapshot {
 	now := time.Now()
+	window := resolveMetricRange(rangeKey)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	byMinute := make(map[int64]metricBucket, len(m.buckets))
-	for _, bucket := range m.buckets {
-		byMinute[bucket.Minute.Unix()] = bucket
+	source := m.bucketsFor(window.Size)
+	byStart := make(map[int64]metricBucket, len(source))
+	for _, bucket := range source {
+		byStart[bucket.Start.Unix()] = bucket
 	}
-	series := make([]seriesPoint, 0, metricWindowMinutes)
+	series := make([]seriesPoint, 0, window.Points)
 	var totalReqs, totalErrors int64
-	start := now.Truncate(time.Minute).Add(-time.Duration(metricWindowMinutes-1) * time.Minute)
-	for i := 0; i < metricWindowMinutes; i++ {
-		minute := start.Add(time.Duration(i) * time.Minute)
-		bucket := byMinute[minute.Unix()]
-		point := seriesPoint{Minute: minute.Format("15:04")}
+	start := now.Truncate(window.Size).Add(-time.Duration(window.Points-1) * window.Size)
+	for i := 0; i < window.Points; i++ {
+		moment := start.Add(time.Duration(i) * window.Size)
+		bucket := byStart[moment.Unix()]
+		point := seriesPoint{
+			Minute:  moment.Format(window.Axis),
+			At:      moment.Format(window.Tooltip),
+		}
 		if bucket.Requests > 0 {
 			point.Requests = bucket.Requests
 			point.Errors = bucket.Errors
@@ -260,8 +330,8 @@ func (m *metrics) snapshot() metricsSnapshot {
 	// 这只说明会话反复失效，不表示 IP 被封；主动登录的请求已排除在外。
 	var recentFlagged int
 	cutoff := now.Add(-5 * time.Minute).Unix()
-	for _, bucket := range m.buckets {
-		if bucket.Minute.Unix() >= cutoff {
+	for _, bucket := range m.minuteBuckets {
+		if bucket.Start.Unix() >= cutoff {
 			recentFlagged += bucket.Flagged
 		}
 	}
@@ -273,6 +343,7 @@ func (m *metrics) snapshot() metricsSnapshot {
 	}
 
 	snapshot := metricsSnapshot{
+		Range:      window.Key,
 		Series:     series,
 		Events:     events,
 		Latency:    m.latencyLocked(),

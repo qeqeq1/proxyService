@@ -12,7 +12,7 @@ func TestMetricsSnapshotAggregates(t *testing.T) {
 	metrics.observe("upstream_timeout", "ids.njust.edu.cn", "/authserver/login", 0, 3*time.Second, false)
 	metrics.observe("upstream_blocked", "bkjw.njust.edu.cn", "/njlgdx/indexsso.jsp", 403, 80*time.Millisecond, true)
 
-	snapshot := metrics.snapshot()
+	snapshot := metrics.snapshot("1h")
 	if snapshot.TotalReqs != 3 {
 		t.Fatalf("totalRequests = %d, want 3", snapshot.TotalReqs)
 	}
@@ -33,22 +33,22 @@ func TestMetricsSnapshotAggregates(t *testing.T) {
 	}
 	metrics.observe("upstream_blocked", "bkjw.njust.edu.cn", "/njlgdx/indexsso.jsp", 429, 50*time.Millisecond, true)
 	metrics.observe("upstream_blocked", "bkjw.njust.edu.cn", "/njlgdx/indexsso.jsp", 403, 50*time.Millisecond, true)
-	if !metrics.snapshot().Suspected {
+	if !metrics.snapshot("1h").Suspected {
 		t.Fatal("three frozen pages within five minutes should be suspected")
 	}
 	// 一次 timeout + 三次 blocked，ok 不进事件。
-	if len(metrics.snapshot().Events) != 4 {
-		t.Fatalf("events = %d, want 4", len(metrics.snapshot().Events))
+	if len(metrics.snapshot("1h").Events) != 4 {
+		t.Fatalf("events = %d, want 4", len(metrics.snapshot("1h").Events))
 	}
 }
 
-// 时间序列必须补齐 60 个连续分钟，前端画图才不会错位。
+// 时间序列必须补齐到该跨度的点数，前端画图才不会错位。
 func TestMetricsSeriesIsContinuous(t *testing.T) {
 	metrics := newMetrics()
 	metrics.observe("ok", "bkjw.njust.edu.cn", "/njlgdx/xskb/xskb_list.do", 200, time.Second, false)
-	series := metrics.snapshot().Series
-	if len(series) != metricWindowMinutes {
-		t.Fatalf("series length = %d, want %d", len(series), metricWindowMinutes)
+	series := metrics.snapshot("1h").Series
+	if want := metricRanges["1h"].Points; len(series) != want {
+		t.Fatalf("series length = %d, want %d", len(series), want)
 	}
 	if series[len(series)-1].Requests != 1 {
 		t.Fatalf("last minute requests = %d, want 1", series[len(series)-1].Requests)
