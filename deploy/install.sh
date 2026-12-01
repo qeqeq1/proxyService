@@ -124,6 +124,10 @@ install_binary() {
 		exit 1
 	fi
 	install -d -m 0755 "$INSTALL_DIR"
+	# 已有版本先留一份，升级出问题可以直接改回来。
+	if [ -f "${INSTALL_DIR}/${APP}" ]; then
+		cp -f "${INSTALL_DIR}/${APP}" "${INSTALL_DIR}/${APP}.prev" 2>/dev/null || true
+	fi
 	# 先写 .new 再原子替换：正在运行的进程不会被 "Text file busy" 挡住。
 	install -m 0755 "$src" "${INSTALL_DIR}/${APP}.new"
 	mv -f "${INSTALL_DIR}/${APP}.new" "${INSTALL_DIR}/${APP}"
@@ -323,6 +327,21 @@ else
 fi
 
 umask 022
+# 升级时不能整份覆盖：用户手工加过 TRUST_PROXY_HEADERS、PUBLIC_URL 之类的开关，
+# 覆盖后这些值会静默丢失，表现为「升级后来源 IP 又全变成 127.0.0.1」。
+if [ -f "${CONF_DIR}/proxy.env" ]; then
+	echo "    已存在 proxy.env，保留现有配置"
+	if ! grep -q '^PROXY_LOG_FILE=' "${CONF_DIR}/proxy.env"; then
+		cat >>"${CONF_DIR}/proxy.env" <<'APPEND'
+
+# 应用日志文件（按大小轮转）。留空则只写 stdout，由 journald 负责轮转。
+PROXY_LOG_FILE=/var/log/njust-proxy/proxy.log
+PROXY_LOG_MAX_MB=10
+PROXY_LOG_BACKUPS=5
+APPEND
+		echo "    已补充日志相关配置"
+	fi
+else
 cat >"${CONF_DIR}/proxy.env" <<EOF
 # 目标白名单：精确 origin / 域名后缀 / CIDR 三种写法可混用。
 PROXY_ALLOWED_TARGETS=${TARGETS}
@@ -355,6 +374,7 @@ PROXY_LOG_BACKUPS=5
 # PROXY_AGENT_TARGET_VERSION=v0.4.0
 # PROXY_AGENT_UPDATE_SIGNATURE=
 EOF
+fi
 chmod 0644 "${CONF_DIR}/proxy.env"
 
 echo "==> 安装二进制"
