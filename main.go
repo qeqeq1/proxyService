@@ -788,7 +788,7 @@ func (s *proxyServer) handleRequest(w http.ResponseWriter, r *http.Request) {
 	if flagged {
 		// 命中冻结页：原文落盘，后台可查「哪个会话、什么时候、哪个出口」。
 		// 多出口开启时把这一跳实际走的节点摘掉，避免后续请求继续撞。
-		session.owner.freezeNodeForSession(session.id)
+		s.freezeNode(route.node)
 		s.recordFreeze(session, rawURL, "", status, response.Body)
 	}
 	switch {

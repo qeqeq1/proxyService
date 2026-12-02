@@ -353,17 +353,14 @@ func (s *proxyServer) closeNodeTransport(nodeID string) {
 	}
 }
 
-// freezeNodeForSession 把某个会话当前粘性绑定的节点标记为降级。
+// freezeNode 把实际承载这一跳的节点标记为降级。
 //
-// 隧道模式下响应在 controller 解密，所以冻结判定也在这里完成；
-// Pick 带粘性，返回的就是这一跳实际使用的节点。
-func (s *proxyServer) freezeNodeForSession(sessionID string) {
-	if s == nil || s.nodes == nil || !s.multiExit.Load() {
+// 不能用 Pick 反查：拨号失败会换节点重试，Pick 拿到的可能已经不是这一跳的出口。
+func (s *proxyServer) freezeNode(nodeID string) {
+	if s == nil || s.nodes == nil || !s.multiExit.Load() || nodeID == "" {
 		return
 	}
-	if node := s.nodes.Pick(sessionID); node != nil {
-		s.nodes.Freeze(node.ID, "")
-	}
+	s.nodes.Freeze(nodeID, "")
 }
 
 // applyNodeLimits 把后台设置的权重与并发上限同步到运行时节点。

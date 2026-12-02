@@ -52,7 +52,10 @@ func (s *proxyServer) adminNodeRows() []adminNode {
 	if s.nodes != nil {
 		for _, info := range s.nodes.Snapshot() {
 			rows[info.ID] = &adminNode{
-				ID:       info.ID,
+				ID: info.ID,
+				// 没有目录记录的节点（共享令牌注册）默认是启用状态，
+				// 否则后台会把它显示成「已禁用」。
+				Enabled:  true,
 				Online:   true,
 				Tunnel:   info.Tunnel,
 				State:    info.State,
