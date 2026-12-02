@@ -10,12 +10,12 @@ import (
 
 // adminNode 是后台节点表的一行：目录信息 + 在线运行时状态。
 type adminNode struct {
-	ID        string `json:"id"`
-	Name      string `json:"name,omitempty"`
-	Pool      string `json:"pool,omitempty"`
-	Note      string `json:"note,omitempty"`
-	Enabled   bool   `json:"enabled"`
-	Online    bool   `json:"online"`
+	ID      string `json:"id"`
+	Name    string `json:"name,omitempty"`
+	Pool    string `json:"pool,omitempty"`
+	Note    string `json:"note,omitempty"`
+	Enabled bool   `json:"enabled"`
+	Online  bool   `json:"online"`
 	// Tunnel 是数据面隧道。Online 只代表 agent 在轮询心跳，
 	// 隧道断了照样 online，但请求会退回 controller 直连。
 	Tunnel    bool   `json:"tunnel"`
@@ -27,13 +27,13 @@ type adminNode struct {
 	Weight   int `json:"weight,omitempty"`
 	MaxTasks int `json:"maxTasks,omitempty"`
 	// Host 是 agent 上报的资源信息。
-	Host *hostInfo `json:"host,omitempty"`
-	Freezes   int64  `json:"freezes"`
-	Tasks     int64  `json:"tasks"`
-	Errors    int64  `json:"errors"`
-	Inflight  int    `json:"inflight"`
-	LastSeen  string `json:"lastSeen,omitempty"`
-	Drain     string `json:"drainUntil,omitempty"`
+	Host     *hostInfo `json:"host,omitempty"`
+	Freezes  int64     `json:"freezes"`
+	Tasks    int64     `json:"tasks"`
+	Errors   int64     `json:"errors"`
+	Inflight int       `json:"inflight"`
+	LastSeen string    `json:"lastSeen,omitempty"`
+	Drain    string    `json:"drainUntil,omitempty"`
 }
 
 func (s *proxyServer) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
@@ -195,9 +195,6 @@ func (s *proxyServer) handleAdminNodeAction(w http.ResponseWriter, r *http.Reque
 			if node := s.nodes.get(request.ID); node != nil {
 				s.applyNodeLimits(node)
 			}
-		}
-		if request.Enabled != nil && !*request.Enabled && s.nodes != nil {
-			s.nodes.Remove(request.ID)
 		}
 		writeAuditTrail("node_"+request.Action, s.adminUser, request.ID)
 		writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})

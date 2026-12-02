@@ -377,6 +377,8 @@ func (s *proxyServer) applyNodeLimits(node *agentNode) {
 	if record == nil {
 		return
 	}
+	// 启用状态跟着目录走：心跳回来时按后台设置恢复，禁用期间不会进调度池。
+	node.setDisabled(!record.Enabled)
 	node.mu.Lock()
 	node.Weight = record.Weight
 	node.MaxTasks = record.MaxTasks

@@ -82,9 +82,12 @@ type agentNode struct {
 	// FreezeStreak 是连续冻结次数，用于指数退避；超过一小时没有新冻结会清零。
 	FreezeStreak int
 	lastFreezeAt time.Time
-	Tasks        int64
-	Errors       int64
-	Inflight     int
+	// Disabled 来自后台的启用状态，为真时永远不参与调度。
+	// 不能靠 Remove：agent 下一次心跳会把节点重新注册回来。
+	Disabled bool
+	Tasks    int64
+	Errors   int64
+	Inflight int
 	// Weight 与 MaxTasks 由后台人工指定：低配设备设小权重、低上限。
 	Weight   int
 	MaxTasks int
@@ -136,10 +139,27 @@ func newNode(id, token string) *agentNode {
 func (n *agentNode) pickable(now time.Time) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.Disabled {
+		return false
+	}
 	if n.State == "draining" && now.After(n.DrainUntil) {
 		n.State = "healthy"
 	}
 	return n.State == "healthy" && len(n.queue) < cap(n.queue)
+}
+
+// isDisabled 读取禁用状态。
+func (n *agentNode) isDisabled() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.Disabled
+}
+
+// setDisabled 切换后台的启用状态。禁用只影响调度，隧道保留，重新启用立刻可用。
+func (n *agentNode) setDisabled(disabled bool) {
+	n.mu.Lock()
+	n.Disabled = disabled
+	n.mu.Unlock()
 }
 
 func (n *agentNode) touch(version, ip string) {
@@ -357,6 +377,9 @@ func (r *nodeRegistry) Pick(sessionID string) *agentNode {
 	// 全部被隔离或队列已满：退回最早结束隔离的那个，保证还有一条路可走。
 	var fallback *agentNode
 	for _, node := range nodes {
+		if node.isDisabled() {
+			continue
+		}
 		if fallback == nil || node.DrainUntil.Before(fallback.DrainUntil) {
 			fallback = node
 		}
