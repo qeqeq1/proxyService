@@ -25,6 +25,10 @@ import (
 
 const tunnelDialTimeout = 15 * time.Second
 
+// 上游拨号单独用更短的超时：连不上就尽快回报 ERR，让 controller 换节点。
+// 校内地址正常在 100 毫秒内响应，6 秒足够区分「慢」和「不通」。
+const upstreamDialTimeout = 6 * time.Second
+
 // runAgentTunnel 维持一条到 controller 的隧道，断了就重连。
 //
 // 重连带指数退避与抖动：多个 agent 同时掉线时不要一起回来把 controller 打尖峰。
@@ -96,7 +100,7 @@ func serveTunnelStream(stream *yamux.Stream, runtime *agentRuntime) error {
 		return errors.New("目标为空")
 	}
 
-	upstream, err := net.DialTimeout("tcp", target, tunnelDialTimeout)
+	upstream, err := net.DialTimeout("tcp", target, upstreamDialTimeout)
 	if err != nil {
 		runtime.Failures.Add(1)
 		runtime.setError("连接 " + target + " 失败：" + err.Error())
