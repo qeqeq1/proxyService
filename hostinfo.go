@@ -2,11 +2,13 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"net"
 	"os"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // hostInfo 是 agent 上报的自身状况，用于后台判断节点能不能接更多任务。
@@ -21,10 +23,13 @@ type hostInfo struct {
 	IPv6        []string `json:"ipv6,omitempty"`
 	Tailscale   string   `json:"tailscale,omitempty"`
 	Load1       float64  `json:"load1,omitempty"`
+	CPUPercent  float64  `json:"cpuPercent,omitempty"`
 	MemPercent  float64  `json:"memPercent,omitempty"`
-	DiskPercent float64  `json:"diskPercent,omitempty"`
+	MemUsedMB   int64    `json:"memUsedMb,omitempty"`
 	MemTotalMB  int64    `json:"memTotalMb,omitempty"`
-	DiskTotalGB int64    `json:"diskTotalGb,omitempty"`
+	DiskPercent float64  `json:"diskPercent,omitempty"`
+	DiskUsedMB  int64    `json:"diskUsedMb,omitempty"`
+	DiskTotalMB int64    `json:"diskTotalMb,omitempty"`
 	UpdatedAt   string   `json:"updatedAt,omitempty"`
 }
 
@@ -37,10 +42,64 @@ func collectHostInfo() *hostInfo {
 	collectAddresses(info)
 	if runtime.GOOS == "linux" {
 		collectLoad(info)
+		collectCPU(info)
 		collectMemory(info)
 		collectDisk(info)
 	}
 	return info
+}
+
+// cpuSample 保存上一次读到的 /proc/stat 累计值。
+//
+// CPU 占用率只能由两次采样之差算出。心跳间隔 25 秒，直接用上一次的值，
+// 不必为了取样在采集函数里 sleep。
+var cpuSample struct {
+	sync.Mutex
+	total uint64
+	idle  uint64
+	valid bool
+}
+
+// collectCPU 用相邻两次 /proc/stat 的差值算占用率，第一次调用留空。
+func collectCPU(info *hostInfo) {
+	total, idle, err := readCPUStat()
+	if err != nil {
+		return
+	}
+	cpuSample.Lock()
+	defer cpuSample.Unlock()
+	if cpuSample.valid && total > cpuSample.total && idle >= cpuSample.idle {
+		deltaTotal := total - cpuSample.total
+		deltaIdle := idle - cpuSample.idle
+		if deltaTotal > 0 {
+			info.CPUPercent = float64(deltaTotal-deltaIdle) * 100 / float64(deltaTotal)
+		}
+	}
+	cpuSample.total, cpuSample.idle, cpuSample.valid = total, idle, true
+}
+
+// readCPUStat 读 /proc/stat 第一行，返回总时间与空闲时间（单位是内核 jiffies）。
+func readCPUStat() (total, idle uint64, err error) {
+	file, err := os.Open("/proc/stat")
+	if err != nil {
+		return 0, 0, err
+	}
+	defer file.Close()
+	fields := strings.Fields(readFirstLine(file))
+	if len(fields) < 5 || fields[0] != "cpu" {
+		return 0, 0, errors.New("无法解析 /proc/stat")
+	}
+	for index, raw := range fields[1:] {
+		value, parseErr := strconv.ParseUint(raw, 10, 64)
+		if parseErr != nil {
+			continue
+		}
+		total += value
+		if index == 3 || index == 4 { // idle 与 iowait 都算空闲
+			idle += value
+		}
+	}
+	return total, idle, nil
 }
 
 // collectAddresses 收集非回环地址，并单独挑出 Tailscale 的那个。
@@ -147,6 +206,7 @@ func collectMemory(info *hostInfo) {
 	if used < 0 {
 		used = 0
 	}
+	info.MemUsedMB = used / 1024
 	info.MemPercent = float64(used) * 100 / float64(total)
 }
 

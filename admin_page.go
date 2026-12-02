@@ -1073,6 +1073,17 @@ function renderAllowlist(data) {
     : '<tr><td colspan="4" class="text-secondary">没有白名单条目</td></tr>';
 }
 
+// sizePair 把「已用/总量」按总量选单位：不到 1G 用 MB，超过用 GB。
+// 小内存设备直接按 GB 取整会显示成 0G。
+function sizePair(usedMB, totalMB) {
+  const useGB = totalMB >= 1024;
+  const div = useGB ? 1024 : 1;
+  const unit = useGB ? "G" : "M";
+  const used = useGB ? (usedMB / div).toFixed(1) : Math.round(usedMB);
+  const total = useGB ? (totalMB / div).toFixed(1) : Math.round(totalMB);
+  return used + unit + "/" + total + unit;
+}
+
 function hostCell(n) {
   const host = n.host || {};
   // 前面有反代而没开信任头时，controller 看到的来源是 127.0.0.1，
@@ -1082,25 +1093,34 @@ function hostCell(n) {
     ip = (host.ipv4 && host.ipv4[0]) || ip;
   }
   const lines = ['<div class="mono">' + esc(ip || "—") + "</div>"];
-  if (host.hostname || host.load1 !== undefined) {
-    const parts = [];
-    if (host.hostname) parts.push(esc(host.hostname));
-    if (host.load1) parts.push("负载 " + Number(host.load1).toFixed(2));
-    if (host.memPercent) {
-      parts.push("内存 " + Math.round(host.memPercent) + "%" +
-        (host.memTotalMb ? " 共 " + Math.round(host.memTotalMb / 1024) + "G" : ""));
-    }
-    if (host.diskPercent) {
-      parts.push("磁盘 " + Math.round(host.diskPercent) + "%" +
-        (host.diskTotalGb ? " 共 " + host.diskTotalGb + "G" : ""));
-    }
-    lines.push('<div class="text-secondary small">' + parts.join(" ") + "</div>");
+
+  const first = [];
+  if (host.hostname) first.push(esc(host.hostname));
+  if (host.load1) first.push("负载: " + Number(host.load1).toFixed(2));
+  if (host.cpuPercent) first.push("CPU: " + Math.round(host.cpuPercent) + "%");
+  if (first.length) lines.push('<div class="text-secondary small">' + first.join("　") + "</div>");
+
+  const second = [];
+  if (host.memTotalMb) {
+    // 旧版 agent 只报占用百分比，没有已用量，按比例折算。
+    const used = host.memUsedMb || Math.round(host.memTotalMb * (host.memPercent || 0) / 100);
+    second.push("内存: " + sizePair(used, host.memTotalMb));
+  } else if (host.memPercent) {
+    second.push("内存: " + Math.round(host.memPercent) + "%");
   }
+  if (host.diskTotalMb) {
+    const used = host.diskUsedMb || Math.round(host.diskTotalMb * (host.diskPercent || 0) / 100);
+    second.push("磁盘: " + sizePair(used, host.diskTotalMb));
+  } else if (host.diskPercent) {
+    second.push("磁盘: " + Math.round(host.diskPercent) + "%");
+  }
+  if (second.length) lines.push('<div class="text-secondary small">' + second.join("　") + "</div>");
+
   if (host.tailscale) {
     lines.push('<div class="text-secondary small">ts ' + esc(host.tailscale) + "</div>");
   }
   const all = [].concat(host.ipv4 || [], host.ipv6 || []).join(" ");
-  const title = (host.os ? host.os + "/" + (host.arch || "") + " " : "") + all;
+  const title = [host.os ? host.os + "/" + (host.arch || "") : "", all].filter(Boolean).join(" ");
   return '<div title="' + esc(title) + '">' + lines.join("") + "</div>";
 }
 

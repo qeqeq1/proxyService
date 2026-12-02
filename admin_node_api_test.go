@@ -26,7 +26,7 @@ func TestAdminNodeRowsKeepHostInfo(t *testing.T) {
 		MemPercent:  61,
 		MemTotalMB:  2048,
 		DiskPercent: 73,
-		DiskTotalGB: 29,
+		DiskTotalMB: 29000,
 	}
 	node.mu.Unlock()
 

@@ -16,6 +16,8 @@ func collectDisk(info *hostInfo) {
 	if total <= 0 {
 		return
 	}
-	info.DiskTotalGB = int64(total / (1 << 30))
+	const megabyte = 1 << 20
+	info.DiskTotalMB = int64(total / megabyte)
+	info.DiskUsedMB = int64((total - free) / megabyte)
 	info.DiskPercent = (total - free) * 100 / total
 }
