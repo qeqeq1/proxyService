@@ -1074,13 +1074,25 @@ function renderAllowlist(data) {
 
 function hostCell(n) {
   const host = n.host || {};
-  const lines = ['<div class="mono">' + esc(n.publicIp || "—") + "</div>"];
+  // 前面有反代而没开信任头时，controller 看到的来源是 127.0.0.1，
+  // 这时用 agent 自报的地址，至少能看出节点在哪台机器上。
+  let ip = n.publicIp || "";
+  if (!ip || ip === "127.0.0.1" || ip === "::1") {
+    ip = (host.ipv4 && host.ipv4[0]) || ip;
+  }
+  const lines = ['<div class="mono">' + esc(ip || "—") + "</div>"];
   if (host.hostname || host.load1 !== undefined) {
     const parts = [];
     if (host.hostname) parts.push(esc(host.hostname));
     if (host.load1) parts.push("负载 " + Number(host.load1).toFixed(2));
-    if (host.memPercent) parts.push("内存 " + Math.round(host.memPercent) + "%");
-    if (host.diskPercent) parts.push("磁盘 " + Math.round(host.diskPercent) + "%");
+    if (host.memPercent) {
+      parts.push("内存 " + Math.round(host.memPercent) + "%" +
+        (host.memTotalMb ? " 共 " + Math.round(host.memTotalMb / 1024) + "G" : ""));
+    }
+    if (host.diskPercent) {
+      parts.push("磁盘 " + Math.round(host.diskPercent) + "%" +
+        (host.diskTotalGb ? " 共 " + host.diskTotalGb + "G" : ""));
+    }
     lines.push('<div class="text-secondary small">' + parts.join(" ") + "</div>");
   }
   if (host.tailscale) {

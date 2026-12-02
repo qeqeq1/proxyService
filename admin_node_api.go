@@ -37,7 +37,14 @@ func (s *proxyServer) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
 	}
+	writeJSON(w, http.StatusOK, map[string]any{"nodes": s.adminNodeRows()})
+}
 
+// adminNodeRows 把在线节点与节点目录合并成后台表格的行。
+//
+// 两者分开存：运行时状态来自 agent 心跳，名称、权重、启停来自目录。
+// agent 上报的 Host 必须在这里带上，否则后台只能看到 IP 与版本。
+func (s *proxyServer) adminNodeRows() []adminNode {
 	rows := make(map[string]*adminNode)
 	if s.nodes != nil {
 		for _, info := range s.nodes.Snapshot() {
@@ -48,6 +55,7 @@ func (s *proxyServer) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
 				PublicIP: info.PublicIP,
 				Version:  info.Version,
 				Pool:     info.Pool,
+				Host:     info.Host,
 				Freezes:  info.Freezes,
 				Tasks:    info.Tasks,
 				Errors:   info.Errors,
@@ -79,7 +87,7 @@ func (s *proxyServer) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
 		list = append(list, *row)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
-	writeJSON(w, http.StatusOK, map[string]any{"nodes": list})
+	return list
 }
 
 // handleAdminNodeAction 处理节点的创建、重置令牌、启停、改参数和删除。
