@@ -143,7 +143,10 @@ const adminPageHTML = `<!DOCTYPE html>
         <div class="card mt-3" data-page="nodes">
           <div class="card-header">
             <h3 class="card-title">出口节点</h3>
-            <div class="card-actions text-secondary small">先登记节点，agent 才能上线</div>
+            <div class="card-actions text-secondary small">
+              先登记节点，agent 才能上线
+              <button class="btn btn-sm btn-outline-secondary ms-2" onclick="reloadNodes()">重新读取</button>
+            </div>
           </div>
           <div class="card-body">
             <div class="row g-2 mb-3">
@@ -294,7 +297,10 @@ const adminPageHTML = `<!DOCTYPE html>
         <div class="card mt-3" data-page="settings">
           <div class="card-header">
             <h3 class="card-title">设置</h3>
-            <div class="card-actions text-secondary small">保存后即时生效，不需要重启</div>
+            <div class="card-actions text-secondary small">
+              保存后即时生效，不需要重启
+              <button class="btn btn-sm btn-outline-secondary ms-2" onclick="reloadSettingsForm()">重新读取</button>
+            </div>
           </div>
           <div class="card-body">
             <label class="form-label">对外地址（生成 agent 一键命令时使用）</label>
@@ -356,6 +362,9 @@ const adminPageHTML = `<!DOCTYPE html>
               <div class="col-md-3 d-flex align-items-end">
                 <button class="btn btn-primary btn-sm w-100" onclick="saveRuntime()">保存运行参数</button>
               </div>
+            </div>
+            <div class="form-text text-secondary mt-2">
+              这里的输入不会被自动刷新改写；要放弃修改，点右上角「重新读取」。
             </div>
             <div class="form-check form-switch mt-2">
               <input class="form-check-input" type="checkbox" id="setTrustProxy" onchange="saveTrustProxy()">
@@ -550,11 +559,30 @@ let sessionRows = [];
 let sessionPage = 0;
 const SESSION_PAGE_SIZE = 20;
 
+// 数据没变就不重写 DOM。轮询只负责把新值送进来，不制造无意义的回流和闪烁。
+const renderCache = {};
+
+function renderIfChanged(key, signature) {
+  const next = JSON.stringify(signature);
+  if (renderCache[key] === next) return false;
+  renderCache[key] = next;
+  return true;
+}
+
+let loadInFlight = false;
+
 async function load() {
+  // 标签页在后台时不拉数据：没人在看，省请求也省电量。
+  if (document.visibilityState === "hidden") return;
+  // 上一轮还没回来就跳过，避免网络慢时请求越堆越多。
+  if (loadInFlight) return;
+  loadInFlight = true;
   try {
     await loadInner();
   } catch (error) {
     document.getElementById("updated").textContent = "刷新失败：" + (error && error.message ? error.message : error);
+  } finally {
+    loadInFlight = false;
   }
 }
 
@@ -589,13 +617,15 @@ async function loadInner() {
     card("加密", store.encrypted ? "AES-GCM" : "明文", !store.encrypted);
 
   const series = metrics.series || [];
-  document.getElementById("chartReq").innerHTML = renderChart("chartReq", [
-    { name: "请求", values: series.map(function (p) { return p.requests; }), color: "#206bc4" },
-    { name: "异常", values: series.map(function (p) { return p.errors; }), color: "#d63939" }
-  ], series, 130);
-  document.getElementById("chartLat").innerHTML = renderChart("chartLat", [
-    { name: "平均", values: series.map(function (p) { return p.avgMs; }), color: "#2fb344", suffix: " ms" }
-  ], series, 130);
+  if (renderIfChanged("charts", [metricsRange, series])) {
+    document.getElementById("chartReq").innerHTML = renderChart("chartReq", [
+      { name: "请求", values: series.map(function (p) { return p.requests; }), color: "#206bc4" },
+      { name: "异常", values: series.map(function (p) { return p.errors; }), color: "#d63939" }
+    ], series, 130);
+    document.getElementById("chartLat").innerHTML = renderChart("chartLat", [
+      { name: "平均", values: series.map(function (p) { return p.avgMs; }), color: "#2fb344", suffix: " ms" }
+    ], series, 130);
+  }
   document.getElementById("latSummary").textContent =
     "p50 " + (latency.p50 || 0) + " ms · p95 " + (latency.p95 || 0) +
     " ms · 最大 " + (latency.max || 0) + " ms · 样本 " + (latency.count || 0) +
@@ -652,6 +682,10 @@ function renderSessions() {
   const pages = Math.max(1, Math.ceil(total / SESSION_PAGE_SIZE));
   if (sessionPage > pages - 1) sessionPage = pages - 1;
   if (sessionPage < 0) sessionPage = 0;
+
+  // 会话列表没变化就不重建，避免每 5 秒把选中的文字和按钮焦点清掉。
+  // 展开状态也在签名里，否则点击展开会被判成“没变化”而不重绘。
+  if (!renderIfChanged("sessions", [sessionPage, sessionKind, keyword, visible, Array.from(collapsedSessions)])) return;
 
   if (!total) {
     tbody.innerHTML = '<tr><td colspan="9" class="text-secondary">当前没有活跃会话</td></tr>';
@@ -828,21 +862,16 @@ async function applyUpdate(target) {
   }
 }
 
+// 表单只在打开页面时填一次，保存成功后按服务端返回值回填。
+// 定时轮询只更新只读区域，绝不改写输入框，所以正在输入的内容不会被覆盖。
+let settingsFormReady = false;
+
 function renderSettings(data) {
   data = data || {};
-  document.getElementById("settingPublicUrl").value = data.publicUrl || "";
-  const multiExit = document.getElementById("settingMultiExit");
-  multiExit.checked = !!data.multiExit;
-
-  document.getElementById("setRateLimit").value = data.rateLimit || 0;
-  document.getElementById("setMaxInFlight").value = data.maxInFlight || 0;
-  document.getElementById("setAccountRate").value = data.accountRate || 0;
-  document.getElementById("setAccountBurst").value = data.accountBurst || 0;
-  document.getElementById("setNodeRate").value = data.nodeRate || 0;
-  document.getElementById("setNodeBurst").value = data.nodeBurst || 0;
-  document.getElementById("setQueueWait").value = data.queueMaxWaitMs || 0;
-  document.getElementById("setTrustProxy").checked = !!data.trustProxyHeaders;
-  document.getElementById("settingDownloadPrefix").value = data.updateDownloadPrefix || "";
+  if (!settingsFormReady) {
+    fillSettingsForm(data);
+    settingsFormReady = true;
+  }
   const ro = data.readOnly || {};
   document.getElementById("settingReadOnly").innerHTML =
     '<div class="col-md-3">会话 TTL：' + esc(ro.sessionTtl || "-") + "</div>" +
@@ -851,6 +880,34 @@ function renderSettings(data) {
     '<div class="col-md-3">节点限速：' + esc(ro.nodeRate || 0) + " 次/秒</div>" +
     '<div class="col-md-3">排队上限：' + esc(ro.queueMaxWait || "-") + "</div>" +
     '<div class="col-md-9">配置库：<span class="mono">' + esc(ro.configPath || "-") + "</span></div>";
+}
+
+function fillSettingsForm(data) {
+  document.getElementById("settingPublicUrl").value = data.publicUrl || "";
+  document.getElementById("settingMultiExit").checked = !!data.multiExit;
+  applyRuntimeValues(data);
+  document.getElementById("settingDownloadPrefix").value = data.updateDownloadPrefix || "";
+}
+
+// applyRuntimeValues 只回填限流与运行参数，供首次加载和保存成功后共用。
+function applyRuntimeValues(data) {
+  document.getElementById("setRateLimit").value = data.rateLimit || 0;
+  document.getElementById("setMaxInFlight").value = data.maxInFlight || 0;
+  document.getElementById("setAccountRate").value = data.accountRate || 0;
+  document.getElementById("setAccountBurst").value = data.accountBurst || 0;
+  document.getElementById("setNodeRate").value = data.nodeRate || 0;
+  document.getElementById("setNodeBurst").value = data.nodeBurst || 0;
+  document.getElementById("setQueueWait").value = data.queueMaxWaitMs || 0;
+  document.getElementById("setTrustProxy").checked = !!data.trustProxyHeaders;
+}
+
+// reloadSettingsForm 重新读一次服务端值并回填，用于放弃未保存的修改，
+// 或者别的管理员改过配置后同步本页。
+async function reloadSettingsForm() {
+  const response = await fetch("/__admin__/api/settings");
+  const data = await response.json();
+  fillSettingsForm(data);
+  document.getElementById("settingHint").textContent = "已重新读取当前生效值。";
 }
 
 async function saveCredentials() {
@@ -885,7 +942,7 @@ async function saveDownloadPrefix() {
     return;
   }
   hint.textContent = value ? "已保存，下次更新将通过该镜像下载。" : "已保存，将直连 GitHub。";
-  renderSettings(result);
+  document.getElementById("settingDownloadPrefix").value = result.updateDownloadPrefix || "";
 }
 
 async function saveRuntime() {
@@ -911,7 +968,7 @@ async function saveRuntime() {
     return;
   }
   hint.textContent = "已保存，下一请求即生效。";
-  renderSettings(result);
+  applyRuntimeValues(result);
 }
 
 async function saveTrustProxy() {
@@ -966,10 +1023,11 @@ async function saveSettings() {
   const result = await response.json();
   if (!response.ok) { hint.textContent = result.error || "保存失败"; return; }
   hint.textContent = "已保存";
-  renderSettings(result);
+  document.getElementById("settingPublicUrl").value = result.publicUrl || "";
 }
 
 function renderFreezes(items) {
+  if (!renderIfChanged("freezes", items)) return;
   document.getElementById("freezes").innerHTML = items.length
     ? items.map(function (item) {
         return "<tr><td class=\"text-secondary\">" + esc(item.at) + "</td><td>" +
@@ -983,6 +1041,7 @@ function renderFreezes(items) {
 }
 
 function renderAudit(entries) {
+  if (!renderIfChanged("audit", entries)) return;
   document.getElementById("audit").innerHTML = entries.length
     ? entries.slice(0, 50).map(function (entry) {
         return "<tr><td class=\"text-secondary\">" + esc(entry.at) + "</td><td>" +
@@ -993,6 +1052,7 @@ function renderAudit(entries) {
 }
 
 function renderAllowlist(data) {
+  if (!renderIfChanged("allowlist", data)) return;
   const rows = [];
   (data.base || []).forEach(function (value) {
     rows.push({ value: value, source: "启动参数", at: "", removable: false });
@@ -1031,47 +1091,95 @@ function hostCell(n) {
   return '<div title="' + esc(title) + '">' + lines.join("") + "</div>";
 }
 
+// 节点表只在节点增减时重建；其余时间按单元格更新数值。
+// 整表重建会换掉输入框，正在输入的权重和光标都会丢，所以结构没变就不重建。
+let nodeRowKey = "";
+
 function renderNodes(rows, controllerVersion) {
-  // 正在编辑权重或上限时不重绘，否则 5 秒一次的刷新会把输入冲掉。
-  const active = document.activeElement;
-  if (active && active.closest && active.closest("#nodes")) {
+  const key = rows.map(function (n) { return n.id; }).join("\u0001");
+  if (key !== nodeRowKey) {
+    nodeRowKey = key;
+    buildNodeRows(rows, controllerVersion);
     return;
   }
-  document.getElementById("nodes").innerHTML = rows.length
-    ? rows.map(function (n) {
-        let state;
-        if (!n.enabled) state = '<span class="badge bg-red-lt">已禁用</span>';
-        else if (!n.online) state = '<span class="badge bg-yellow-lt">未上线</span>';
-        else if (n.state === "draining") state = '<span class="badge bg-yellow-lt">降级 ' + esc(n.drainUntil || "") + "</span>";
-        else state = '<span class="badge bg-green-lt">正常</span>';
+  rows.forEach(function (n) { patchNodeRow(n, controllerVersion); });
+}
 
-        const version = n.version && n.version !== controllerVersion
-          ? '<span class="badge bg-red-lt" title="与 controller 版本不一致">' + esc(n.version) + "</span>"
-          : esc(n.version || "—");
-        const toggle = n.enabled
-          ? '<button class="btn btn-sm btn-outline-warning" onclick="nodeAction(\'disable\',\'' + esc(n.id) + "')\">禁用</button>"
-          : '<button class="btn btn-sm btn-outline-success" onclick="nodeAction(\'enable\',\'' + esc(n.id) + "')\">启用</button>";
+function nodeStateHTML(n) {
+  if (!n.enabled) return '<span class="badge bg-red-lt">已禁用</span>';
+  if (!n.online) return '<span class="badge bg-yellow-lt">未上线</span>';
+  if (n.state === "draining") return '<span class="badge bg-yellow-lt">降级 ' + esc(n.drainUntil || "") + "</span>";
+  return '<span class="badge bg-green-lt">正常</span>';
+}
 
-        const weight = '<input class="form-control form-control-sm node-num" type="number" min="1" max="1000" id="w-' + esc(n.id) + '" value="' + (n.weight || 100) + '">';
-        const cap = '<input class="form-control form-control-sm node-num" type="number" min="0" max="4096" id="m-' + esc(n.id) + '" value="' + (n.maxTasks || 0) + '">';
+function nodeVersionHTML(n, controllerVersion) {
+  return n.version && n.version !== controllerVersion
+    ? '<span class="badge bg-red-lt" title="与 controller 版本不一致">' + esc(n.version) + "</span>"
+    : esc(n.version || "—");
+}
 
-        return "<tr><td class=\"mono\">" + esc(n.id) + "</td><td>" + esc(n.name || "—") + "</td><td>" +
-          state + "</td><td>" + hostCell(n) + "</td><td>" + version + "</td><td>" +
-          weight + "</td><td>" + cap + "</td><td>" +
-          (n.tasks || 0) + "</td><td>" + (n.errors || 0) + "</td><td>" +
-          (n.freezes ? '<span class="badge bg-red-lt">' + n.freezes + "</span>" : "0") +
-          "</td><td>" + (n.inflight || 0) + "</td><td>" + toggle +
-          ' <button class="btn btn-sm btn-outline-primary" onclick="saveNodeLimits(\'' + esc(n.id) + "')\">保存参数</button>" +
-          ' <button class="btn btn-sm btn-outline-secondary" onclick="nodeAction(\'rotate\',\'' +
-          esc(n.id) + "')\">重置令牌</button>" +
-          ' <button class="btn btn-sm btn-outline-danger" onclick="nodeAction(\'delete\',\'' +
-          esc(n.id) + "')\">删除</button></td></tr>";
-      }).join("")
-    : '<tr><td colspan="12" class="text-secondary">还没有添加节点</td></tr>';
+function nodeActionsHTML(n) {
+  const toggle = n.enabled
+    ? '<button class="btn btn-sm btn-outline-warning" onclick="nodeAction(\'disable\',\'' + esc(n.id) + "')\">禁用</button>"
+    : '<button class="btn btn-sm btn-outline-success" onclick="nodeAction(\'enable\',\'' + esc(n.id) + "')\">启用</button>";
+  return toggle +
+    ' <button class="btn btn-sm btn-outline-primary" onclick="saveNodeLimits(\'' + esc(n.id) + "')\">保存参数</button>" +
+    ' <button class="btn btn-sm btn-outline-secondary" onclick="nodeAction(\'rotate\',\'' +
+    esc(n.id) + "')\">重置令牌</button>" +
+    ' <button class="btn btn-sm btn-outline-danger" onclick="nodeAction(\'delete\',\'' +
+    esc(n.id) + "')\">删除</button>";
+}
+
+function buildNodeRows(rows, controllerVersion) {
+  const tbody = document.getElementById("nodes");
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="12" class="text-secondary">还没有添加节点</td></tr>';
+    return;
+  }
+  tbody.innerHTML = rows.map(function (n) {
+    const id = esc(n.id);
+    return '<tr id="nd-' + id + '">' +
+      '<td class="mono">' + id + "</td><td>" + esc(n.name || "—") + "</td>" +
+      '<td id="nd-state-' + id + '">' + nodeStateHTML(n) + "</td>" +
+      '<td id="nd-host-' + id + '">' + hostCell(n) + "</td>" +
+      '<td id="nd-ver-' + id + '">' + nodeVersionHTML(n, controllerVersion) + "</td>" +
+      '<td><input class="form-control form-control-sm node-num" type="number" min="1" max="1000" id="w-' + id + '" value="' + (n.weight || 100) + '"></td>' +
+      '<td><input class="form-control form-control-sm node-num" type="number" min="0" max="4096" id="m-' + id + '" value="' + (n.maxTasks || 0) + '"></td>' +
+      '<td id="nd-tasks-' + id + '">' + (n.tasks || 0) + "</td>" +
+      '<td id="nd-err-' + id + '">' + (n.errors || 0) + "</td>" +
+      '<td id="nd-frz-' + id + '">' + (n.freezes ? '<span class="badge bg-red-lt">' + n.freezes + "</span>" : "0") + "</td>" +
+      '<td id="nd-inflight-' + id + '">' + (n.inflight || 0) + "</td>" +
+      '<td id="nd-act-' + id + '">' + nodeActionsHTML(n) + "</td></tr>";
+  }).join("");
+}
+
+function patchNodeRow(n, controllerVersion) {
+  setCellHTML("nd-state-" + n.id, nodeStateHTML(n));
+  setCellHTML("nd-host-" + n.id, hostCell(n));
+  setCellHTML("nd-ver-" + n.id, nodeVersionHTML(n, controllerVersion));
+  setCellHTML("nd-tasks-" + n.id, String(n.tasks || 0));
+  setCellHTML("nd-err-" + n.id, String(n.errors || 0));
+  setCellHTML("nd-frz-" + n.id, n.freezes ? '<span class="badge bg-red-lt">' + n.freezes + "</span>" : "0");
+  setCellHTML("nd-inflight-" + n.id, String(n.inflight || 0));
+  setCellHTML("nd-act-" + n.id, nodeActionsHTML(n));
+}
+
+// setCellHTML 只在内容真的变化时写 DOM，避免每 5 秒一次的无意义回流。
+function setCellHTML(id, html) {
+  const el = document.getElementById(id);
+  if (el && el.innerHTML !== html) el.innerHTML = html;
+}
+
+// reloadNodes 强制重建节点表，用于放弃未保存的权重修改，
+// 或者别的管理员改过节点参数后同步本页。
+function reloadNodes() {
+  nodeRowKey = "\u0000";
+  load();
 }
 
 function renderTargets(metrics) {
   const targets = metrics.targets || [];
+  if (!renderIfChanged("targets", targets)) return;
   document.getElementById("targets").innerHTML = targets.length
     ? targets.map(function (t) {
         return "<tr><td class=\"mono\">" + esc(t.host) + "</td><td>" + t.requests + "</td><td>" +
@@ -1085,6 +1193,7 @@ function renderOutcomes(metrics) {
   const outcomes = Object.keys(metrics.outcomes || {}).map(function (key) {
     return [key, metrics.outcomes[key]];
   }).sort(function (a, b) { return b[1] - a[1]; });
+  if (!renderIfChanged("outcomes", outcomes)) return;
   document.getElementById("outcomes").innerHTML = outcomes.length
     ? outcomes.map(function (entry) {
         return "<tr><td>" + esc(OUTCOME_LABELS[entry[0]] || entry[0]) + '</td><td class="text-end">' + entry[1] + "</td></tr>";
@@ -1094,6 +1203,7 @@ function renderOutcomes(metrics) {
 
 function renderEvents(metrics) {
   const events = metrics.events || [];
+  if (!renderIfChanged("events", events)) return;
   document.getElementById("events").innerHTML = events.length
     ? events.slice(0, 50).map(function (e) {
         const label = (OUTCOME_LABELS[e.outcome] || e.outcome) + (e.flagged ? " · 需重登" : "");
@@ -1257,7 +1367,12 @@ document.querySelectorAll("#kindTabs [data-kind]").forEach(function (button) {
 bindChartHover();
 load();
 switchPage((location.hash || "#dashboard").slice(1) || "dashboard");
+// 定时拉数据，只更新展示用的数字，不重建表单、不覆盖输入。
 setInterval(load, 5000);
+// 切回标签页时立即补一次，避免看到的是离开前的旧值。
+document.addEventListener("visibilitychange", function () {
+  if (document.visibilityState === "visible") load();
+});
 </script>
 </body>
 </html>`
