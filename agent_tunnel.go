@@ -131,14 +131,32 @@ func serveTunnelStream(stream *yamux.Stream, runtime *agentRuntime) error {
 //
 // 手写请求行而不是构造 http.Request：标准库对 CONNECT 的 URI 处理有特殊分支，
 // 手写更可控，也方便带上节点身份头。
+// tunnelAddress 把 controller 地址转成 host:port。
+//
+// url.Parse 不会补默认端口：https://example.com 的 Host 就是裸域名，
+// 直接拿它去 net.Dial 会报 "missing port in address"。
+func tunnelAddress(parsed *url.URL) (string, error) {
+	if parsed == nil || parsed.Hostname() == "" {
+		return "", errors.New("controller 地址缺少 host")
+	}
+	if port := parsed.Port(); port != "" {
+		return net.JoinHostPort(parsed.Hostname(), port), nil
+	}
+	port := "80"
+	if parsed.Scheme == "https" {
+		port = "443"
+	}
+	return net.JoinHostPort(parsed.Hostname(), port), nil
+}
+
 func dialTunnel(ctx context.Context, cfg agentConfig) (net.Conn, error) {
 	parsed, err := url.Parse(cfg.ControllerURL)
 	if err != nil {
 		return nil, err
 	}
-	host := parsed.Host
-	if host == "" {
-		return nil, errors.New("controller 地址缺少 host")
+	host, err := tunnelAddress(parsed)
+	if err != nil {
+		return nil, err
 	}
 
 	dialer := &net.Dialer{Timeout: tunnelDialTimeout}
@@ -154,6 +172,9 @@ func dialTunnel(ctx context.Context, cfg agentConfig) (net.Conn, error) {
 			_ = raw.Close()
 			return nil, err
 		}
+		// tls.Client 不会像 http.Transport 那样从请求地址推导 ServerName，
+		// 不显式设置就报 "either ServerName or InsecureSkipVerify must be specified"。
+		tlsConfig.ServerName = parsed.Hostname()
 		tlsConn := tls.Client(raw, tlsConfig)
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
 			_ = raw.Close()
