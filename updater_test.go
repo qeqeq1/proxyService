@@ -170,3 +170,46 @@ func TestParseUpdatePublicKeyFormats(t *testing.T) {
 		t.Fatal("长度不对应当报错")
 	}
 }
+
+// 配了前缀后下载地址要被改写，白名单要自动带上镜像 host。
+func TestResolveDownloadURLWithPrefix(t *testing.T) {
+	config, err := openConfigStore(filepath.Join(t.TempDir(), "config.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer config.close()
+	config.setSetting("update_download_prefix", "https://gh-proxy.com")
+
+	server := &proxyServer{config: config}
+	raw := "https://github.com/o/r/releases/download/v1.0.0/njust-proxy-linux-amd64"
+	want := "https://gh-proxy.com/https://github.com/o/r/releases/download/v1.0.0/njust-proxy-linux-amd64"
+	if got := server.resolveDownloadURL(raw); got != want {
+		t.Fatalf("resolveDownloadURL = %q, want %q", got, want)
+	}
+
+	hosts := server.updateAllowedHosts()
+	found := false
+	for _, host := range hosts {
+		if host == "gh-proxy.com" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("白名单应包含镜像 host，实际 %v", hosts)
+	}
+}
+
+// 没配前缀时保持原地址，避免默认行为被改变。
+func TestResolveDownloadURLWithoutPrefix(t *testing.T) {
+	config, err := openConfigStore(filepath.Join(t.TempDir(), "config.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer config.close()
+
+	server := &proxyServer{config: config}
+	raw := "https://github.com/o/r/releases/download/v1.0.0/a"
+	if got := server.resolveDownloadURL(raw); got != raw {
+		t.Fatalf("没有前缀时应原样返回，实际 %q", got)
+	}
+}

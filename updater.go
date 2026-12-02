@@ -207,6 +207,7 @@ func (s *proxyServer) fetchManifest(ctx context.Context) (*updateManifest, error
 
 // downloadAsset 下载附件，限制大小，重定向逐跳校验。
 func (s *proxyServer) downloadAsset(ctx context.Context, rawURL string, limit int64) ([]byte, error) {
+	rawURL = s.resolveDownloadURL(rawURL)
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, err
@@ -252,21 +253,50 @@ func (s *proxyServer) downloadAsset(ctx context.Context, rawURL string, limit in
 	return body, nil
 }
 
+// updateDownloadPrefix 是下载 GitHub 资产时拼接的前缀。
+//
+// 国内服务器常见情况：api.github.com 能通（检查更新正常），但
+// github.com/releases/download 的 TLS 握手会超时。这时把前缀设成
+// https://gh-proxy.com/ 之类的镜像即可，检查仍然走官方 API。
+func (s *proxyServer) updateDownloadPrefix() string {
+	if s.config == nil {
+		return ""
+	}
+	return strings.TrimSpace(s.config.setting("update_download_prefix", ""))
+}
+
+// resolveDownloadURL 按配置的前缀改写下载地址；没配前缀时原样返回。
+func (s *proxyServer) resolveDownloadURL(rawURL string) string {
+	prefix := s.updateDownloadPrefix()
+	if prefix == "" || strings.HasPrefix(rawURL, prefix) {
+		return rawURL
+	}
+	return strings.TrimRight(prefix, "/") + "/" + rawURL
+}
+
 // updateAllowedHosts 是下载与验签时允许的 host。
 func (s *proxyServer) updateAllowedHosts() []string {
-	if s.config != nil {
-		if raw := strings.TrimSpace(s.config.setting("update_hosts", "")); raw != "" {
-			return splitList(raw)
+	var hosts []string
+	switch {
+	case s.config != nil && strings.TrimSpace(s.config.setting("update_hosts", "")) != "":
+		hosts = splitList(s.config.setting("update_hosts", ""))
+	case os.Getenv("PROXY_UPDATE_HOSTS") != "":
+		hosts = splitList(os.Getenv("PROXY_UPDATE_HOSTS"))
+	default:
+		hosts = []string{
+			"github.com",
+			"objects.githubusercontent.com",
+			"release-assets.githubusercontent.com",
 		}
 	}
-	if raw := os.Getenv("PROXY_UPDATE_HOSTS"); raw != "" {
-		return splitList(raw)
+
+	// 配了镜像前缀时，自动放行前缀本身的 host，否则改走镜像会被白名单挡住。
+	if prefix := s.updateDownloadPrefix(); prefix != "" {
+		if parsed, err := url.Parse(prefix); err == nil && parsed.Hostname() != "" {
+			hosts = append(hosts, parsed.Hostname())
+		}
 	}
-	return []string{
-		"github.com",
-		"objects.githubusercontent.com",
-		"release-assets.githubusercontent.com",
-	}
+	return hosts
 }
 
 // applyResult 描述一次人工触发的更新结果。

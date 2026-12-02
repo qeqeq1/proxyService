@@ -293,6 +293,16 @@ const adminPageHTML = `<!DOCTYPE html>
             </div>
             <div class="form-text text-secondary mb-3" id="settingHint"></div>
 
+            <label class="form-label">更新下载前缀（可选）</label>
+            <div class="input-group mb-2">
+              <input id="settingDownloadPrefix" class="form-control" placeholder="https://gh-proxy.com" autocomplete="off">
+              <button class="btn btn-outline-primary" onclick="saveDownloadPrefix()">保存</button>
+            </div>
+            <div class="form-text text-secondary mb-3" id="downloadPrefixHint">
+              国内服务器访问 github.com 的 release 下载可能超时，填镜像前缀即可。
+              检查更新仍走官方 API，只改写资产下载地址。留空表示直连。
+            </div>
+
             <div class="form-check form-switch mb-1">
               <input class="form-check-input" type="checkbox" id="settingMultiExit" onchange="saveMultiExit()">
               <label class="form-check-label" for="settingMultiExit">多出口派发</label>
@@ -767,6 +777,7 @@ function renderSettings(data) {
   document.getElementById("setNodeBurst").value = data.nodeBurst || 0;
   document.getElementById("setQueueWait").value = data.queueMaxWaitMs || 0;
   document.getElementById("setTrustProxy").checked = !!data.trustProxyHeaders;
+  document.getElementById("settingDownloadPrefix").value = data.updateDownloadPrefix || "";
   const ro = data.readOnly || {};
   document.getElementById("settingReadOnly").innerHTML =
     '<div class="col-md-3">会话 TTL：' + esc(ro.sessionTtl || "-") + "</div>" +
@@ -793,6 +804,23 @@ async function saveCredentials() {
   if (!response.ok) { hint.textContent = result.error || "更新失败"; return; }
   hint.textContent = result.message || "已更新，请重新登录";
   setTimeout(function () { location.href = "/__admin__/login"; }, 1200);
+}
+
+async function saveDownloadPrefix() {
+  const hint = document.getElementById("downloadPrefixHint");
+  const value = (document.getElementById("settingDownloadPrefix").value || "").trim();
+  const response = await fetch("/__admin__/api/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ updateDownloadPrefix: value })
+  });
+  const result = await response.json();
+  if (!response.ok) {
+    hint.textContent = result.error || "保存失败";
+    return;
+  }
+  hint.textContent = value ? "已保存，下次更新将通过该镜像下载。" : "已保存，将直连 GitHub。";
+  renderSettings(result);
 }
 
 async function saveRuntime() {

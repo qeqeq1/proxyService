@@ -25,6 +25,8 @@ type settingsPayload struct {
 	NodeBurst        int  `json:"nodeBurst"`
 	QueueMaxWaitMS   int  `json:"queueMaxWaitMs"`
 	TrustProxyHeader bool `json:"trustProxyHeaders"`
+	// UpdateDownloadPrefix 用于把 GitHub 资产下载改写走镜像；留空表示直连。
+	UpdateDownloadPrefix string `json:"updateDownloadPrefix"`
 	// MultiExit 控制是否把上游请求交给出口节点，保存后立即生效。
 	MultiExit bool `json:"multiExit"`
 	// 只读展示，来自启动参数。
@@ -61,6 +63,7 @@ func (s *proxyServer) handleAdminSettings(w http.ResponseWriter, r *http.Request
 			NodeBurst        *int    `json:"nodeBurst"`
 			QueueMaxWaitMS   *int    `json:"queueMaxWaitMs"`
 			TrustProxyHeader *bool   `json:"trustProxyHeaders"`
+			UpdateDownloadPrefix *string `json:"updateDownloadPrefix"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8*1024)).Decode(&request); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求体不是合法 JSON"})
@@ -125,6 +128,7 @@ func (s *proxyServer) handleAdminSettings(w http.ResponseWriter, r *http.Request
 		payload.QueueMaxWaitMS = int(maxWait / time.Millisecond)
 	}
 	payload.TrustProxyHeader = s.trustProxyHeaders.Load()
+	payload.UpdateDownloadPrefix = s.config.setting("update_download_prefix", "")
 	payload.ReadOnly.SessionTTL = s.sessionTTL.String()
 	payload.ReadOnly.CredentialTTL = s.credentialTTL.String()
 	payload.ReadOnly.ConfigPath = s.config.path
@@ -213,6 +217,7 @@ func (s *proxyServer) saveRuntimeSettings(request struct {
 	NodeBurst        *int    `json:"nodeBurst"`
 	QueueMaxWaitMS   *int    `json:"queueMaxWaitMs"`
 	TrustProxyHeader *bool   `json:"trustProxyHeaders"`
+	UpdateDownloadPrefix *string `json:"updateDownloadPrefix"`
 }) error {
 	if s.config == nil {
 		return nil
@@ -306,6 +311,20 @@ func (s *proxyServer) saveRuntimeSettings(request struct {
 		}
 		// 这个开关让代理相信客户端可伪造的请求头，必须在界面上明确提示风险。
 		s.trustProxyHeaders.Store(value)
+	}
+
+	if request.UpdateDownloadPrefix != nil {
+		value := strings.TrimSpace(*request.UpdateDownloadPrefix)
+		if value != "" {
+			parsed, err := url.Parse(value)
+			if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+				return errors.New("下载前缀需要一个完整的 http(s) 地址，例如 https://gh-proxy.com/")
+			}
+			value = strings.TrimRight(value, "/")
+		}
+		if err := store("update_download_prefix", value); err != nil {
+			return err
+		}
 	}
 
 	if len(changed) > 0 {
