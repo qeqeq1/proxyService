@@ -764,6 +764,9 @@ func (s *proxyServer) handleRequest(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, errTargetNotAllowed):
 			outcome = "target_denied"
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "代理目标不被允许"})
+		case errors.Is(err, errNodeDial):
+			outcome = "upstream_error"
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "出口节点无法连接上游，请重试"})
 		case errors.Is(err, errNoExitNode):
 			outcome = "no_exit_node"
 			w.Header().Set("Retry-After", "5")

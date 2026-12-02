@@ -201,7 +201,7 @@ func (s *proxyServer) dialViaNode(ctx context.Context, node *agentNode, addr str
 	line = strings.TrimSpace(line)
 	if !strings.HasPrefix(line, "OK") {
 		_ = stream.Close()
-		return nil, fmt.Errorf("节点无法连接 %s: %s", addr, strings.TrimPrefix(line, "ERR "))
+		return nil, fmt.Errorf("%w: %s: %s", errNodeDial, addr, strings.TrimPrefix(line, "ERR "))
 	}
 
 	// 建立成功就不再保留握手时的 deadline，否则长连接会被提前掐断。
@@ -243,6 +243,9 @@ func (c *tunnelConn) Read(buffer []byte) (int, error) {
 	return c.reader.Read(buffer)
 }
 
+// errNodeDial 表示节点到上游的拨号失败，换一个节点可能就能通。
+var errNodeDial = errors.New("节点无法连接上游")
+
 // errNoExitNode 表示多出口开着、但没有可用节点，且不允许退回本机。
 var errNoExitNode = errors.New("当前没有可用出口节点")
 
@@ -267,11 +270,53 @@ func (t *routingTransport) RoundTrip(request *http.Request) (*http.Response, err
 		if t.session != nil {
 			sessionID = t.session.id
 		}
-		if node := t.owner.nodes.Pick(sessionID); node != nil && node.hasTunnel() {
+
+		// 节点连不上上游时换一个节点重试一次：某个出口到校内地址不通很常见，
+		// 直接把失败甩给用户没有必要。只对拨号失败重试，业务错误不重放。
+		excluded := map[string]bool{}
+		var lastErr error
+		for attempt := 0; attempt < 2; attempt++ {
+			var node *agentNode
+			if attempt == 0 {
+				node = t.owner.nodes.Pick(sessionID)
+			} else {
+				node = t.owner.nodes.PickExcluding(sessionID, excluded)
+			}
+			if node == nil || !node.hasTunnel() {
+				break
+			}
 			if route, ok := request.Context().Value(routeKey{}).(*routeInfo); ok {
 				route.node = node.ID
 			}
-			return t.owner.transportForNode(node).RoundTrip(request)
+			response, err := t.owner.transportForNode(node).RoundTrip(request)
+			if err == nil {
+				return response, nil
+			}
+			if !errors.Is(err, errNodeDial) {
+				return nil, err
+			}
+			lastErr = err
+			excluded[node.ID] = true
+			// 先隔离这个节点，避免同一会话的下一次请求又选中它。
+			t.owner.nodes.Quarantine(node.ID, nodeQuarantineWindow)
+			// 请求体只能读一次，没有 GetBody 就不能重放。
+			if request.GetBody == nil && request.Body != nil && request.Body != http.NoBody {
+				return nil, err
+			}
+			if request.GetBody != nil {
+				body, bodyErr := request.GetBody()
+				if bodyErr != nil {
+					return nil, err
+				}
+				request.Body = body
+			}
+		}
+
+		if lastErr != nil {
+			if t.owner.failClosed.Load() {
+				return nil, lastErr
+			}
+			return t.direct.RoundTrip(request)
 		}
 		// 没有可用出口时不要退回本机：那等于把 controller 的公网 IP 暴露给上游，
 		// 一旦被风控冻结，所有用户一起不可用。
