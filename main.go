@@ -31,17 +31,17 @@ const (
 	proxySessionCookieName = "njust_schedule_proxy_session"
 	// 默认 12 小时：覆盖「当天离开、隔夜回来」的典型间隔。
 	// 原来是 2 小时，客户的浏览器会话基本撑不到第二天，每次都要重走完整登录。
-	defaultSessionTTL = 12 * time.Hour
-	cleanupInterval   = 10 * time.Minute
+	defaultSessionTTL  = 12 * time.Hour
+	cleanupInterval    = 10 * time.Minute
 	checkpointInterval = 20 * time.Second
-	maxRedirects      = 10
+	maxRedirects       = 10
 	// 通配域名与 CIDR 目标只允许这些端口；精确 origin 不受此限制。
 	// 9080 是校内个别服务的端口（见 docs/Web代理.md 里的 202.119.81.112:9080）。
 	defaultAllowedTargetPorts = "80,443,8080,9080"
 	// 浏览器会话 Cookie 与凭据库的寿命。CAS 的 CASTGC 通常 30 天，
 	// 这里取 45 天留出余量：上游先过期就自然是重登，不会因为本地先删而浪费。
-	defaultCredentialTTL = 45 * 24 * time.Hour
-	defaultMaxSessions   = 5000
+	defaultCredentialTTL   = 45 * 24 * time.Hour
+	defaultMaxSessions     = 5000
 	defaultMaxStoreEntries = 20000
 )
 
@@ -97,8 +97,10 @@ type proxyServer struct {
 	// publicURL 是 controller 对外地址，用于生成 agent 的一键安装命令。
 	publicURL string
 	freezes   *freezeArchive
-	config    *configStore
-	system    *systemSampler
+	// recent 是最近请求的环形缓冲，后台按学号与出口排查用。
+	recent *requestLog
+	config *configStore
+	system *systemSampler
 	// 由 controller 自己托管的 agent 升级包。
 	// multiExit 决定是否把上游请求交给出口节点。
 	//
@@ -113,12 +115,12 @@ type proxyServer struct {
 	artifactSize int64
 	// 编译时注入的升级公钥，部署后零配置即可验签。
 	// 用 -ldflags "-X main.defaultUpdatePubKey=..." 写入。
-	loginGuard    *loginGuard
+	loginGuard *loginGuard
 	// 学号与节点的令牌桶：超出速率时排队，不直接丢弃。
 	accountLimiter *queueLimiter
 	nodeLimiter    *queueLimiter
-	store   *sessionStore
-	metrics *metrics
+	store          *sessionStore
+	metrics        *metrics
 
 	startedAt time.Time
 	adminUser string
@@ -130,7 +132,7 @@ type proxyServer struct {
 
 	// 多出口模式：nodes 非空时，上游请求优先交给 agent 执行。
 	// 凭据、CookieJar、登录状态机仍然只在这个进程里。
-	nodes      *nodeRegistry
+	nodes *nodeRegistry
 	// 每个节点一个 HTTP 连接池，复用 controller 与上游之间的 TCP。
 	nodeTransports sync.Map
 	agentToken     string
@@ -400,6 +402,7 @@ func main() {
 	server.publicURL = *publicURL
 	freezeDir := filepath.Join(filepath.Dir(configPath), "freezes")
 	server.freezes = newFreezeArchive(freezeDir)
+	server.recent = newRequestLog()
 	if err := server.freezes.load(); err != nil {
 		log.Printf("warning: 冻结归档加载失败: %v", err)
 	}
@@ -612,9 +615,28 @@ func (s *proxyServer) handleRequest(w http.ResponseWriter, r *http.Request) {
 	targetPath := ""
 	status := 0
 	flagged := false
+	route := &routeInfo{}
+	var session *proxySession
+	responseBytes := 0
 	defer func() {
 		if s.metrics != nil {
 			s.metrics.observe(outcome, host, targetPath, status, time.Since(started), flagged)
+		}
+		if s.recent != nil && route.attempted {
+			account := ""
+			if session != nil {
+				_, _, account = session.meta()
+			}
+			s.recent.add(requestRecord{
+				At:      started.Format("15:04:05"),
+				Account: account,
+				Host:    host,
+				Path:    targetPath,
+				Node:    route.node,
+				Status:  status,
+				Millis:  time.Since(started).Milliseconds(),
+				Bytes:   responseBytes,
+			})
 		}
 	}()
 
@@ -681,7 +703,7 @@ func (s *proxyServer) handleRequest(w http.ResponseWriter, r *http.Request) {
 		bodyBytes = decoded
 	}
 
-	session := s.ensureSession(w, r, false)
+	session = s.ensureSession(w, r, false)
 	if s.limiter != nil {
 		if ok, retry := s.limiter.allow(session.id); !ok {
 			outcome = "rate_limited"
@@ -716,7 +738,9 @@ func (s *proxyServer) handleRequest(w http.ResponseWriter, r *http.Request) {
 		s.markDirty(session.id)
 	}
 	log.Printf("[proxy][request] method=%s url=%s followRedirects=%t", method, redactURL(rawURL), envelope.FollowRedirects)
-	response, err := session.send(method, targetURL, envelope.Headers, bodyBytes, envelope.FollowRedirects)
+	route.attempted = true
+	ctx := context.WithValue(r.Context(), routeKey{}, route)
+	response, err := session.send(ctx, method, targetURL, envelope.Headers, bodyBytes, envelope.FollowRedirects)
 	if err != nil {
 		log.Printf("proxy request failed: %v", err)
 		switch {
@@ -734,6 +758,7 @@ func (s *proxyServer) handleRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status = response.StatusCode
+	responseBytes = len(response.Body)
 	// 只有「冻结/拦截 + 出口 IP」的冻结页才算被风控；403/429 与登录页都另有归类。
 	flagged = detectFrozenPage(response.Body)
 	if flagged {
@@ -1100,8 +1125,8 @@ func (s *proxyServer) newProxySession() *proxySession {
 	jar := newTrackingJar()
 	now := time.Now()
 	session := &proxySession{
-		owner: s,
-		jar:   jar,
+		owner:        s,
+		jar:          jar,
 		policy:       s.currentPolicy(),
 		createdAt:    now,
 		lastAccessAt: now,
@@ -1151,7 +1176,7 @@ type upstreamResponse struct {
 	Body       []byte
 }
 
-func (s *proxySession) send(method string, targetURL *url.URL, headers map[string]string, bodyBytes []byte, followRedirects bool) (*upstreamResponse, error) {
+func (s *proxySession) send(ctx context.Context, method string, targetURL *url.URL, headers map[string]string, bodyBytes []byte, followRedirects bool) (*upstreamResponse, error) {
 	if err := s.activePolicy().checkTarget(targetURL); err != nil {
 		return nil, err
 	}
@@ -1163,7 +1188,7 @@ func (s *proxySession) send(method string, targetURL *url.URL, headers map[strin
 		body = bytes.NewReader(bodyBytes)
 	}
 
-	req, err := http.NewRequest(method, targetURL.String(), body)
+	req, err := http.NewRequestWithContext(ctx, method, targetURL.String(), body)
 	if err != nil {
 		return nil, err
 	}

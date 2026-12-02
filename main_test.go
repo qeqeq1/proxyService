@@ -301,7 +301,7 @@ func TestHasActiveLoginFollowsCookieJar(t *testing.T) {
 	send := func(path string) {
 		t.Helper()
 		target, _ := url.Parse(upstream.URL + path)
-		if _, err := session.send("GET", target, nil, nil, false); err != nil {
+		if _, err := session.send(context.Background(), "GET", target, nil, nil, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -335,7 +335,7 @@ func TestConcurrentSendAndHasActiveLogin(t *testing.T) {
 			defer group.Done()
 			for j := 0; j < 12; j++ {
 				target, _ := url.Parse(upstream.URL + "/p" + string(rune('a'+i)) + "/x")
-				if _, err := session.send("GET", target, nil, nil, j%2 == 0); err != nil {
+				if _, err := session.send(context.Background(), "GET", target, nil, nil, j%2 == 0); err != nil {
 					t.Error(err)
 				}
 				session.hasActiveLogin()

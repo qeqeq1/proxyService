@@ -392,6 +392,21 @@ const adminPageHTML = `<!DOCTYPE html>
 
         <div class="card mt-3" data-page="logs">
           <div class="card-header">
+            <h3 class="card-title">最近请求</h3>
+            <div class="card-actions text-secondary small">最近 30 条，记录学号、目标、路径、出口与耗时</div>
+          </div>
+          <div class="card-body">
+            <div class="table-responsive">
+              <table class="table table-vcenter table-tight">
+                <thead><tr><th>时间</th><th>学号</th><th>目标</th><th>路径</th><th>出口</th><th>状态</th><th>耗时</th></tr></thead>
+                <tbody id="recentRequests"><tr><td colspan="7" class="text-secondary">还没有请求</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mt-3" data-page="logs">
+          <div class="card-header">
             <h3 class="card-title">冻结记录</h3>
             <div class="card-actions text-secondary small">命中冻结页时保存原文，保留最近 100 条或 30 天</div>
           </div>
@@ -588,7 +603,7 @@ async function load() {
 }
 
 async function loadInner() {
-  const [status, data, metrics, nodes, allowlist, freezes, settings, system, update] = await Promise.all([
+  const [status, data, metrics, nodes, allowlist, freezes, requests, settings, system, update] = await Promise.all([
     fetch("/__admin__/api/status").then(function (r) { return r.json(); }),
     fetch("/__admin__/api/sessions").then(function (r) { return r.json(); }),
     fetch("/__admin__/api/metrics?range=" + encodeURIComponent(metricsRange))
@@ -596,6 +611,7 @@ async function loadInner() {
     fetch("/__admin__/api/nodes").then(function (r) { return r.json(); }),
     fetch("/__admin__/api/allowlist").then(function (r) { return r.json(); }),
     fetch("/__admin__/api/freezes").then(function (r) { return r.json(); }),
+    fetch("/__admin__/api/requests?limit=30").then(function (r) { return r.json(); }),
     fetch("/__admin__/api/settings").then(function (r) { return r.json(); }),
     fetch("/__admin__/api/system").then(function (r) { return r.json(); }),
     fetch("/__admin__/api/update").then(function (r) { return r.json(); })
@@ -634,6 +650,7 @@ async function loadInner() {
 
   renderAllowlist(allowlist);
   renderAudit(allowlist.audit || []);
+  renderRecentRequests(requests.requests || []);
   renderFreezes(freezes.items || []);
   renderSettings(settings);
   renderSystem(system);
@@ -1025,6 +1042,19 @@ async function saveSettings() {
   if (!response.ok) { hint.textContent = result.error || "保存失败"; return; }
   hint.textContent = "已保存";
   document.getElementById("settingPublicUrl").value = result.publicUrl || "";
+}
+
+function renderRecentRequests(items) {
+  if (!renderIfChanged("recentRequests", items)) return;
+  document.getElementById("recentRequests").innerHTML = items.length
+    ? items.map(function (item) {
+        const node = item.node ? esc(item.node) : '<span class="text-secondary">本机</span>';
+        return "<tr><td class=\"text-secondary\">" + esc(item.at) + "</td><td>" +
+          esc(item.account || "—") + '</td><td class="mono">' + esc(item.host) + "</td><td>" +
+          esc(item.path || "/") + "</td><td>" + node + "</td><td>" + (item.status || "—") +
+          "</td><td>" + (item.millis || 0) + " ms</td></tr>";
+      }).join("")
+    : '<tr><td colspan="7" class="text-secondary">还没有请求</td></tr>';
 }
 
 function renderFreezes(items) {

@@ -265,6 +265,9 @@ func (t *routingTransport) RoundTrip(request *http.Request) (*http.Response, err
 			sessionID = t.session.id
 		}
 		if node := t.owner.nodes.Pick(sessionID); node != nil && node.hasTunnel() {
+			if route, ok := request.Context().Value(routeKey{}).(*routeInfo); ok {
+				route.node = node.ID
+			}
 			return t.owner.transportForNode(node).RoundTrip(request)
 		}
 	}
