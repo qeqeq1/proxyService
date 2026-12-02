@@ -63,7 +63,7 @@ type agentUpdate struct {
 // agentPollResponse 是 controller 的回复：任务、心跳、升级指令三者之一。
 type agentPollResponse struct {
 	// Disabled 表示 controller 当前不派发任务，agent 收到后按心跳处理即可。
-	Disabled  bool       `json:"disabled,omitempty"`
+	Disabled  bool         `json:"disabled,omitempty"`
 	Heartbeat bool         `json:"heartbeat,omitempty"`
 	Task      *agentTask   `json:"task,omitempty"`
 	Update    *agentUpdate `json:"update,omitempty"`
@@ -78,7 +78,7 @@ type agentRuntime struct {
 	Controller string
 	Version    string
 
-	Connected    bool
+	Connected bool
 	// Tunnel 表示数据面隧道是否已建立；与 Connected（控制面轮询）分开。
 	Tunnel       bool
 	LastError    string
@@ -136,11 +136,11 @@ func (r *agentRuntime) snapshot() map[string]any {
 		"version":    r.Version,
 		"connected":  r.Connected,
 		// connected 只表示控制面心跳；数据面通不通看 tunnel。
-		"tunnel":     r.Tunnel,
-		"uptime":     time.Since(r.StartedAt).Truncate(time.Second).String(),
-		"tasks":      r.Tasks.Load(),
-		"failures":   r.Failures.Load(),
-		"lastError":  r.LastError,
+		"tunnel":    r.Tunnel,
+		"uptime":    time.Since(r.StartedAt).Truncate(time.Second).String(),
+		"tasks":     r.Tasks.Load(),
+		"failures":  r.Failures.Load(),
+		"lastError": r.LastError,
 	}
 	if !r.LastPollAt.IsZero() {
 		state["lastPollAgo"] = time.Since(r.LastPollAt).Truncate(time.Second).String()
@@ -194,7 +194,11 @@ func (s *proxyServer) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 版本不一致就下发升级指令。没有配置目标版本时什么都不做。
-	if update := s.agentUpdateFor(request.Version); update != nil {
+	arch := ""
+	if request.Host != nil {
+		arch = request.Host.Arch
+	}
+	if update := s.agentUpdateFor(request.Version, arch); update != nil {
 		writeJSON(w, http.StatusOK, agentPollResponse{Update: update})
 		return
 	}
@@ -219,12 +223,35 @@ func (s *proxyServer) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 }
 
 // agentUpdateFor 在 agent 版本与 controller 期望不一致时返回升级指令。
-func (s *proxyServer) agentUpdateFor(agentVersion string) *agentUpdate {
+//
+// 有发布目录时按节点架构选包：arm64 节点只拿 arm64 的产物，
+// 没上报架构的旧 agent 一律不推，避免装错平台。
+func (s *proxyServer) agentUpdateFor(agentVersion, arch string) *agentUpdate {
 	s.artifactMu.RLock()
 	defer s.artifactMu.RUnlock()
 
-	if s.agentTargetVersion == "" || agentVersion == s.agentTargetVersion {
+	target := s.agentTargetVersion
+	if target == "" {
+		target = s.agentAssetsVersion
+	}
+	if target == "" || agentVersion == target {
 		return nil
+	}
+
+	if len(s.agentAssets) > 0 {
+		if arch == "" {
+			return nil
+		}
+		asset, ok := s.agentAssets["njust-proxy-linux-"+arch]
+		if !ok {
+			return nil
+		}
+		return &agentUpdate{
+			Version:   target,
+			URL:       "/__agent__/artifact?arch=" + url.QueryEscape(arch),
+			SHA256:    asset.SHA256,
+			Signature: asset.Signature,
+		}
 	}
 
 	// 包地址：显式配置优先；没配但托管了本地包时，默认从 controller 下载。

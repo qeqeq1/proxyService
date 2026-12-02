@@ -3,10 +3,14 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 // controller 托管升级包：agent 默认从 controller 下载，不依赖 GitHub 或镜像。
@@ -57,10 +61,16 @@ func (s *proxyServer) applyArtifact(path, targetVersion, signature, sha string) 
 }
 
 func (s *proxyServer) handleAgentArtifact(w http.ResponseWriter, r *http.Request) {
+	arch := strings.TrimSpace(r.URL.Query().Get("arch"))
+
 	s.artifactMu.RLock()
+	asset, hasAsset := s.agentAssets["njust-proxy-linux-"+arch]
 	path, hash := s.artifactPath, s.artifactHash
 	s.artifactMu.RUnlock()
 
+	if hasAsset {
+		path, hash = asset.Path, asset.SHA256
+	}
 	if path == "" {
 		http.NotFound(w, r)
 		return
@@ -93,4 +103,54 @@ func (s *proxyServer) handleAgentArtifact(w http.ResponseWriter, r *http.Request
 	w.Header().Set("X-Artifact-SHA256", hash)
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = io.Copy(w, file)
+}
+
+// agentAsset 是某个架构的升级包：文件位置、摘要与签名。
+type agentAsset struct {
+	Path      string
+	SHA256    string
+	Signature string
+}
+
+// loadAgentRelease 读取发布目录里的 update-manifest.json，登记每个架构的包。
+//
+// 目录里放的就是 release 页面的产物：清单加三个二进制。这样 controller
+// 能按节点架构分发，arm64 节点不会被推 amd64 的包。
+func (s *proxyServer) loadAgentRelease(dir string) error {
+	raw, err := os.ReadFile(filepath.Join(dir, "update-manifest.json"))
+	if err != nil {
+		return err
+	}
+	var manifest struct {
+		Version string `json:"version"`
+		Assets  []struct {
+			Name      string `json:"name"`
+			SHA256    string `json:"sha256"`
+			Signature string `json:"signature"`
+		} `json:"assets"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return err
+	}
+
+	assets := make(map[string]agentAsset)
+	for _, item := range manifest.Assets {
+		if !strings.HasPrefix(item.Name, "njust-proxy-linux-") {
+			continue
+		}
+		path := filepath.Join(dir, item.Name)
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		assets[item.Name] = agentAsset{Path: path, SHA256: item.SHA256, Signature: item.Signature}
+	}
+	if len(assets) == 0 {
+		return errors.New("发布目录里没有可用的 linux 产物")
+	}
+
+	s.artifactMu.Lock()
+	s.agentAssets = assets
+	s.agentAssetsVersion = manifest.Version
+	s.artifactMu.Unlock()
+	return nil
 }

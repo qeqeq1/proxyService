@@ -115,6 +115,9 @@ type proxyServer struct {
 	artifactPath string
 	artifactHash string
 	artifactSize int64
+	// agentAssets 按架构保存 controller 托管的升级包，来自发布目录的清单。
+	agentAssets        map[string]agentAsset
+	agentAssetsVersion string
 	// 编译时注入的升级公钥，部署后零配置即可验签。
 	// 用 -ldflags "-X main.defaultUpdatePubKey=..." 写入。
 	loginGuard *loginGuard
@@ -286,6 +289,7 @@ func main() {
 	agentTargetVersion := flag.String("agent-target-version", os.Getenv("PROXY_AGENT_TARGET_VERSION"), "desired agent version; agents reporting another version get an upgrade command")
 	updatePubKey := flag.String("update-pubkey", os.Getenv("PROXY_UPDATE_PUBKEY"), "base64 Ed25519 public key used to verify downloaded upgrades; empty falls back to the compiled-in key")
 	agentArtifact := flag.String("agent-artifact", os.Getenv("PROXY_AGENT_ARTIFACT"), "local agent binary served at /__agent__/artifact; when set, agents download updates from the controller by default")
+	agentReleaseDir := flag.String("agent-release-dir", os.Getenv("PROXY_AGENT_RELEASE_DIR"), "directory with update-manifest.json and per-arch binaries; enables arch-aware agent updates")
 	agentUpdateURL := flag.String("agent-update-url", os.Getenv("PROXY_AGENT_UPDATE_URL"), "binary download URL sent with the upgrade command")
 	agentUpdateSHA := flag.String("agent-update-sha256", os.Getenv("PROXY_AGENT_UPDATE_SHA256"), "sha256 of the binary at --agent-update-url")
 	agentUpdateSig := flag.String("agent-update-signature", os.Getenv("PROXY_AGENT_UPDATE_SIGNATURE"), "base64 Ed25519 signature of the upgrade package (controller side)")
@@ -432,6 +436,13 @@ func main() {
 		server.agentUpdateSHA = *agentUpdateSHA
 		server.agentUpdateSig = *agentUpdateSig
 		server.artifactPath = *agentArtifact
+		if *agentReleaseDir != "" {
+			if err := server.loadAgentRelease(*agentReleaseDir); err != nil {
+				log.Printf("warning: 读取 agent 发布目录失败：%v", err)
+			} else {
+				log.Printf("[agent] 已加载发布目录 %s，版本 %s，%d 个架构", *agentReleaseDir, server.agentAssetsVersion, len(server.agentAssets))
+			}
+		}
 		if *agentArtifact != "" {
 			hash, size, err := hashFile(*agentArtifact)
 			if err != nil {

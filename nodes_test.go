@@ -92,16 +92,16 @@ func TestAgentUpdateFor(t *testing.T) {
 		agentUpdateSHA:     "abc123",
 		agentUpdateSig:     "sig",
 	}
-	if update := server.agentUpdateFor("v0.3.0"); update != nil {
+	if update := server.agentUpdateFor("v0.3.0", "amd64"); update != nil {
 		t.Fatal("matching version must not trigger an update")
 	}
-	update := server.agentUpdateFor("v0.2.0")
+	update := server.agentUpdateFor("v0.2.0", "amd64")
 	if update == nil || update.Version != "v0.3.0" || update.SHA256 != "abc123" {
 		t.Fatalf("update = %+v", update)
 	}
 
 	partial := &proxyServer{agentTargetVersion: "v0.3.0"}
-	if partial.agentUpdateFor("v0.2.0") != nil {
+	if partial.agentUpdateFor("v0.2.0", "amd64") != nil {
 		t.Fatal("target version without a download url must not produce a command")
 	}
 }

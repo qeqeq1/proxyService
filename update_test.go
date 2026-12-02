@@ -93,7 +93,7 @@ func TestAgentUpdateForDefaultsToControllerArtifact(t *testing.T) {
 		agentUpdateSig:     "sig",
 	}
 
-	update := server.agentUpdateFor("v0.3.0")
+	update := server.agentUpdateFor("v0.3.0", "amd64")
 	if update == nil {
 		t.Fatal("expected an update command")
 	}
@@ -105,13 +105,13 @@ func TestAgentUpdateForDefaultsToControllerArtifact(t *testing.T) {
 	}
 
 	server.agentUpdateSig = ""
-	if server.agentUpdateFor("v0.3.0") != nil {
+	if server.agentUpdateFor("v0.3.0", "amd64") != nil {
 		t.Fatal("an unsigned package must never be pushed")
 	}
 
 	server.agentUpdateSig = "sig"
 	server.agentTargetVersion = "v0.3.0"
-	if server.agentUpdateFor("v0.3.0") != nil {
+	if server.agentUpdateFor("v0.3.0", "amd64") != nil {
 		t.Fatal("same version must not trigger an update")
 	}
 }
