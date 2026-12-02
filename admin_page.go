@@ -14,6 +14,7 @@ const adminPageHTML = `<!DOCTYPE html>
   .metric.warn { color: #d63939; }
   .metric-sub { font-size: 12px; color: #6c7a91; }
   .node-num { width: 72px; padding: 2px 6px; }
+  .node-name { width: 140px; padding: 2px 6px; }
   .chart-wrap { position: relative; }
   .chart-tip { position: absolute; display: none; z-index: 20; pointer-events: none;
     background: rgba(28, 36, 50, 0.94); color: #fff; border-radius: 6px; padding: 6px 9px;
@@ -1151,7 +1152,10 @@ function buildNodeRows(rows, controllerVersion) {
   tbody.innerHTML = rows.map(function (n) {
     const id = esc(n.id);
     return '<tr id="nd-' + id + '">' +
-      '<td class="mono">' + id + "</td><td>" + esc(n.name || "—") + "</td>" +
+      '<td class="mono">' + id + "</td>" +
+      '<td><input class="form-control form-control-sm node-name" id="n-' + id + '" value="' + esc(n.name || "") +
+      '" placeholder="未命名" onchange="saveNodeName(&#39;' + id + '&#39;)"' +
+      ' onkeydown="if (event.key === &#39;Enter&#39;) this.blur()"></td>' +
       '<td id="nd-state-' + id + '">' + nodeStateHTML(n) + "</td>" +
       '<td id="nd-host-' + id + '">' + hostCell(n) + "</td>" +
       '<td id="nd-ver-' + id + '">' + nodeVersionHTML(n, controllerVersion) + "</td>" +
@@ -1259,6 +1263,28 @@ async function nodeAction(action, id) {
   document.getElementById("nodeHint").textContent = "已执行：" + action;
   if (result.command) showCommand(result.id || id, result.command);
   load();
+}
+
+// saveNodeName 在名称输入框失去焦点时保存。按回车会先触发 blur，再走这里。
+async function saveNodeName(id) {
+  const input = document.getElementById("n-" + id);
+  if (!input) return;
+  const name = (input.value || "").trim();
+  if (name === input.defaultValue) return;
+  const response = await fetch("/__admin__/api/nodes/action", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "update", id: id, name: name })
+  });
+  const result = await response.json();
+  if (!response.ok) {
+    input.value = input.defaultValue;
+    document.getElementById("nodeHint").textContent = result.error || "改名失败";
+    return;
+  }
+  input.value = name;
+  input.defaultValue = name;
+  document.getElementById("nodeHint").textContent = name ? "名称已改为 " + name : "名称已清空";
 }
 
 async function saveNodeLimits(id) {

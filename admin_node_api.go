@@ -105,24 +105,32 @@ func (s *proxyServer) handleAdminNodeAction(w http.ResponseWriter, r *http.Reque
 	}
 
 	var request struct {
-		Action    string `json:"action"`
-		ID        string `json:"id"`
-		Name      string `json:"name"`
-		Pool      string `json:"pool"`
-		Note      string `json:"note"`
-		Enabled   *bool  `json:"enabled"`
-		RateLimit *int   `json:"rateLimit"`
-		Weight    *int   `json:"weight"`
-		MaxTasks  *int   `json:"maxTasks"`
+		Action    string  `json:"action"`
+		ID        string  `json:"id"`
+		Name      *string `json:"name"`
+		Pool      *string `json:"pool"`
+		Note      *string `json:"note"`
+		Enabled   *bool   `json:"enabled"`
+		RateLimit *int    `json:"rateLimit"`
+		Weight    *int    `json:"weight"`
+		MaxTasks  *int    `json:"maxTasks"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&request); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求体不是合法 JSON"})
 		return
 	}
+	// 名称、分组、备注用指针：没带的字段保持原值，
+	// 否则「只改权重」的一次保存会把名称清空。
+	text := func(value *string) string {
+		if value == nil {
+			return ""
+		}
+		return *value
+	}
 
 	switch request.Action {
 	case "create":
-		token, err := s.nodeDir.Create(request.ID, request.Name, request.Pool)
+		token, err := s.nodeDir.Create(request.ID, text(request.Name), text(request.Pool))
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
@@ -158,9 +166,9 @@ func (s *proxyServer) handleAdminNodeAction(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})
 	case "update", "enable", "disable":
 		update := nodeUpdate{
-			Name:      &request.Name,
-			Pool:      &request.Pool,
-			Note:      &request.Note,
+			Name:      request.Name,
+			Pool:      request.Pool,
+			Note:      request.Note,
 			Enabled:   request.Enabled,
 			RateLimit: request.RateLimit,
 			Weight:    request.Weight,
