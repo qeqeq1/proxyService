@@ -77,6 +77,8 @@ type agentRuntime struct {
 	Version    string
 
 	Connected    bool
+	// Tunnel 表示数据面隧道是否已建立；与 Connected（控制面轮询）分开。
+	Tunnel       bool
 	LastError    string
 	LastPollAt   time.Time
 	LastTaskAt   time.Time
@@ -100,6 +102,12 @@ func newAgentRuntime(cfg agentConfig) *agentRuntime {
 func (r *agentRuntime) setError(message string) {
 	r.mu.Lock()
 	r.LastError = message
+	r.mu.Unlock()
+}
+
+func (r *agentRuntime) setTunnel(up bool) {
+	r.mu.Lock()
+	r.Tunnel = up
 	r.mu.Unlock()
 }
 
@@ -284,16 +292,12 @@ func runAgentLoop(ctx context.Context, cfg agentConfig, runtime *agentRuntime, l
 	if err != nil {
 		return err
 	}
-	execClient := &http.Client{
-		Timeout: nodeTaskTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-
 	if cfg.StatusAddr != "" {
 		go serveAgentStatus(ctx, cfg, runtime, logger)
 	}
+
+	// 数据面：一条持久隧道承载所有上游连接。
+	go runAgentTunnel(ctx, cfg, runtime, logger)
 
 	logger.Printf("agent %s 已启动，controller=%s", cfg.NodeID, parseNodeURL(cfg.ControllerURL))
 	backoff := time.Second
@@ -326,22 +330,8 @@ func runAgentLoop(ctx context.Context, cfg agentConfig, runtime *agentRuntime, l
 			continue
 		}
 
-		if response.Task == nil {
-			continue
-		}
-		runtime.noteTask()
-		if err := reportStarted(ctx, pollClient, cfg, response.Task.ID); err != nil {
-			logger.Printf("上报任务开始失败：%v", err)
-		}
-		result := executeAgentTask(execClient, response.Task)
-		runtime.Tasks.Add(1)
-		if result.Error != "" {
-			runtime.Failures.Add(1)
-			runtime.setError(result.Error)
-		}
-		if err := reportResult(ctx, pollClient, cfg, result); err != nil {
-			logger.Printf("回报结果失败：%v", err)
-		}
+		// 隧道模式下 poll 只做心跳与升级指令，不再承载任务。
+		// 旧的 Task 分支保留为空，避免历史 controller 下发任务时 panic。
 	}
 	return ctx.Err()
 }

@@ -136,6 +136,7 @@ func (s *proxyServer) handleAdminNodeAction(w http.ResponseWriter, r *http.Reque
 		if s.nodes != nil {
 			s.nodes.Remove(request.ID)
 		}
+		s.closeNodeTransport(request.ID)
 		writeAuditTrail("node_delete", s.adminUser, request.ID)
 		writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})
 	case "update", "enable", "disable":

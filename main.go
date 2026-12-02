@@ -131,7 +131,9 @@ type proxyServer struct {
 	// 多出口模式：nodes 非空时，上游请求优先交给 agent 执行。
 	// 凭据、CookieJar、登录状态机仍然只在这个进程里。
 	nodes      *nodeRegistry
-	agentToken string
+	// 每个节点一个 HTTP 连接池，复用 controller 与上游之间的 TCP。
+	nodeTransports sync.Map
+	agentToken     string
 	// nodeTokens 给每个节点单独的令牌；不在表里的节点回落到 agentToken。
 	nodeTokens map[string]string
 	// 升级下发：配置了目标版本与包地址时，版本不一致的 agent 会收到升级指令。
@@ -472,6 +474,7 @@ func main() {
 	mux.HandleFunc("/__agent__/result", server.handleAgentResult)
 	mux.HandleFunc("/__agent__/started", server.handleAgentStarted)
 	mux.HandleFunc("/__agent__/artifact", server.handleAgentArtifact)
+	mux.HandleFunc("/__agent__/tunnel", server.handleAgentTunnel)
 
 	address := fmt.Sprintf("%s:%d", *host, *port)
 	stats := store.stats()
@@ -730,6 +733,8 @@ func (s *proxyServer) handleRequest(w http.ResponseWriter, r *http.Request) {
 	flagged = detectFrozenPage(response.Body)
 	if flagged {
 		// 命中冻结页：原文落盘，后台可查「哪个会话、什么时候、哪个出口」。
+		// 多出口开启时把这一跳实际走的节点摘掉，避免后续请求继续撞。
+		session.owner.freezeNodeForSession(session.id)
 		s.recordFreeze(session, rawURL, "", status, response.Body)
 	}
 	switch {
@@ -1089,19 +1094,21 @@ func (s *proxyServer) shutdown() {
 func (s *proxyServer) newProxySession() *proxySession {
 	jar := newTrackingJar()
 	now := time.Now()
-	return &proxySession{
+	session := &proxySession{
 		owner: s,
-		client: &http.Client{
-			Jar:       jar,
-			Transport: s.transport,
-			Timeout:   40 * time.Second,
-		},
+		jar:   jar,
 		policy:       s.currentPolicy(),
-		jar:          jar,
 		createdAt:    now,
 		lastAccessAt: now,
 		visited:      make(map[string]*url.URL),
 	}
+	// Transport 在每次请求时判断走隧道还是直连，因此后台开关与节点状态都是热生效的。
+	session.client = &http.Client{
+		Jar:       jar,
+		Transport: &routingTransport{owner: s, session: session, direct: s.transport},
+		Timeout:   40 * time.Second,
+	}
+	return session
 }
 
 func (s *proxySession) touch() {
@@ -1143,12 +1150,8 @@ func (s *proxySession) send(method string, targetURL *url.URL, headers map[strin
 	if err := s.activePolicy().checkTarget(targetURL); err != nil {
 		return nil, err
 	}
-	// 多出口模式：有可用节点就交给它执行，本机不再直连上游。
-	if s.owner != nil && s.owner.multiExit.Load() && s.owner.nodes != nil {
-		if node := s.owner.nodes.Pick(s.id); node != nil {
-			return s.owner.sendViaNode(context.Background(), s, method, targetURL, headers, bodyBytes, followRedirects)
-		}
-	}
+	// 走哪个出口由 client.Transport 决定：多出口开启时按粘性节点选隧道，
+	// 关闭时用共享的本机 Transport。这里不再分支。
 
 	var body io.Reader
 	if len(bodyBytes) > 0 {

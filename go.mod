@@ -3,6 +3,7 @@ module njust_schedule_proxy
 go 1.22
 
 require (
+	github.com/hashicorp/yamux v0.1.2
 	golang.org/x/crypto v0.28.0
 	modernc.org/sqlite v1.34.5
 )

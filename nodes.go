@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/hashicorp/yamux"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -81,6 +82,10 @@ type agentNode struct {
 	queue   chan *agentTask
 	mu      sync.Mutex
 	waiting map[string]*pendingTask
+
+	// tunnel 是这个节点当前的多路复用会话：agent 主动连上来后建立，
+	// 每个上游连接是上面的一条流。断线后由 agent 重连替换。
+	tunnel *yamux.Session
 }
 
 // pendingTask 跟踪一次派发：started 表示 agent 已确认收到并即将发往上游。
@@ -445,6 +450,8 @@ type nodeInfo struct {
 	Tasks      int64  `json:"tasks"`
 	Errors     int64  `json:"errors"`
 	Inflight   int    `json:"inflight"`
+	// Tunnel 表示该节点是否已建立多路复用隧道；没有隧道的节点不会被派发。
+	Tunnel     bool   `json:"tunnel"`
 	LastSeen   string `json:"lastSeen"`
 	DrainUntil string `json:"drainUntil,omitempty"`
 }
@@ -471,6 +478,7 @@ func (r *nodeRegistry) Snapshot() []nodeInfo {
 			Tasks:      node.Tasks,
 			Errors:     node.Errors,
 			Inflight:   node.Inflight,
+			Tunnel:     node.tunnel != nil && !node.tunnel.IsClosed(),
 			LastSeen:   node.LastSeen.Format("15:04:05"),
 			DrainUntil: drainLabel(node, state, now),
 		})
