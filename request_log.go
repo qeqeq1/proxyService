@@ -2,6 +2,14 @@ package main
 
 import "sync"
 
+// nodeLabel 把空节点显示成「本机」。
+func nodeLabel(node string) string {
+	if node == "" {
+		return "本机"
+	}
+	return node
+}
+
 // routeInfo 记录本次请求实际使用的出口。
 //
 // 由 handleRequest 放进 context，routingTransport 在选定节点后写入。
@@ -25,6 +33,8 @@ type requestRecord struct {
 	// Node 为空表示由 controller 本机出口发出。
 	Node   string `json:"node,omitempty"`
 	Status int    `json:"status"`
+	// Error 是代理失败时的原始错误，成功时为空。
+	Error  string `json:"error,omitempty"`
 	Millis int64  `json:"millis"`
 	Bytes  int    `json:"bytes"`
 }

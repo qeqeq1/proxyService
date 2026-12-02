@@ -410,8 +410,8 @@ const adminPageHTML = `<!DOCTYPE html>
           <div class="card-body">
             <div class="table-responsive">
               <table class="table table-vcenter table-tight">
-                <thead><tr><th>时间</th><th>学号</th><th>目标</th><th>路径</th><th>出口</th><th>状态</th><th>耗时</th></tr></thead>
-                <tbody id="recentRequests"><tr><td colspan="7" class="text-secondary">还没有请求</td></tr></tbody>
+                <thead><tr><th>时间</th><th>学号</th><th>目标</th><th>路径</th><th>出口</th><th>状态</th><th>耗时</th><th>详情</th></tr></thead>
+                <tbody id="recentRequests"><tr><td colspan="8" class="text-secondary">还没有请求</td></tr></tbody>
               </table>
             </div>
           </div>
@@ -443,8 +443,8 @@ const adminPageHTML = `<!DOCTYPE html>
           <div class="card-body">
             <div class="table-responsive">
               <table class="table table-vcenter table-tight">
-                <thead><tr><th>时间</th><th>学号</th><th>目标</th><th>路径</th><th>出口</th><th>状态</th><th>耗时</th><th>类型</th></tr></thead>
-                <tbody id="events"><tr><td colspan="8" class="text-secondary">最近没有异常</td></tr></tbody>
+                <thead><tr><th>时间</th><th>学号</th><th>目标</th><th>路径</th><th>出口</th><th>状态</th><th>耗时</th><th>类型</th><th>详情</th></tr></thead>
+                <tbody id="events"><tr><td colspan="9" class="text-secondary">最近没有异常</td></tr></tbody>
               </table>
             </div>
           </div>
@@ -1090,6 +1090,13 @@ async function saveSettings() {
   document.getElementById("settingPublicUrl").value = result.publicUrl || "";
 }
 
+// errorCell 把失败原因压成一行，鼠标悬停看全文。
+function errorCell(text) {
+  if (!text) return '<span class="text-secondary">—</span>';
+  const short = text.length > 60 ? text.slice(0, 60) + "…" : text;
+  return '<span class="small" title="' + esc(text) + '">' + esc(short) + "</span>";
+}
+
 function renderRecentRequests(items) {
   if (!renderIfChanged("recentRequests", items)) return;
   document.getElementById("recentRequests").innerHTML = items.length
@@ -1098,9 +1105,9 @@ function renderRecentRequests(items) {
         return "<tr><td class=\"text-secondary\">" + esc(item.at) + "</td><td>" +
           esc(item.account || "—") + '</td><td class="mono">' + esc(item.host) + "</td><td>" +
           esc(item.path || "/") + "</td><td>" + node + "</td><td>" + (item.status || "—") +
-          "</td><td>" + (item.millis || 0) + " ms</td></tr>";
+          "</td><td>" + (item.millis || 0) + " ms</td><td>" + errorCell(item.error) + "</td></tr>";
       }).join("")
-    : '<tr><td colspan="7" class="text-secondary">还没有请求</td></tr>';
+    : '<tr><td colspan="8" class="text-secondary">还没有请求</td></tr>';
 }
 
 async function clearFreezes() {
@@ -1335,9 +1342,9 @@ function renderEvents(metrics) {
         return "<tr><td>" + esc(e.at) + "</td><td>" + esc(e.account || "—") + "</td><td>" +
           esc(e.host) + '</td><td class="mono">' + esc(e.path) + "</td><td>" + node +
           "</td><td>" + (e.status || "—") + "</td><td>" + (e.millis || 0) + " ms</td><td>" +
-          esc(label) + "</td></tr>";
+          esc(label) + "</td><td>" + errorCell(e.error) + "</td></tr>";
       }).join("")
-    : '<tr><td colspan="8" class="text-secondary">最近没有异常</td></tr>';
+    : '<tr><td colspan="9" class="text-secondary">最近没有异常</td></tr>';
 }
 
 function showCommand(id, command) {

@@ -632,13 +632,14 @@ func (s *proxyServer) handleRequest(w http.ResponseWriter, r *http.Request) {
 	route := &routeInfo{}
 	var session *proxySession
 	responseBytes := 0
+	failureText := ""
 	defer func() {
 		account := ""
 		if session != nil {
 			_, _, account = session.meta()
 		}
 		if s.metrics != nil {
-			s.metrics.observe(outcome, account, host, targetPath, route.node, status, time.Since(started), flagged)
+			s.metrics.observe(outcome, account, host, targetPath, route.node, status, failureText, time.Since(started), flagged)
 		}
 		if s.recent != nil && route.attempted {
 			s.recent.add(requestRecord{
@@ -648,6 +649,7 @@ func (s *proxyServer) handleRequest(w http.ResponseWriter, r *http.Request) {
 				Path:    targetPath,
 				Node:    route.node,
 				Status:  status,
+				Error:   failureText,
 				Millis:  time.Since(started).Milliseconds(),
 				Bytes:   responseBytes,
 			})
@@ -756,7 +758,8 @@ func (s *proxyServer) handleRequest(w http.ResponseWriter, r *http.Request) {
 	ctx := context.WithValue(r.Context(), routeKey{}, route)
 	response, err := session.send(ctx, method, targetURL, envelope.Headers, bodyBytes, envelope.FollowRedirects)
 	if err != nil {
-		log.Printf("proxy request failed: %v", err)
+		failureText = err.Error()
+		log.Printf("[proxy][fail] node=%s url=%s err=%v", nodeLabel(route.node), redactURL(rawURL), err)
 		switch {
 		case errors.Is(err, errTargetNotAllowed):
 			outcome = "target_denied"

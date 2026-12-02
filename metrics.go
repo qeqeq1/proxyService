@@ -48,6 +48,7 @@ type errorEvent struct {
 	// Node 为空表示这次请求由 controller 本机出口发出。
 	Node    string `json:"node,omitempty"`
 	Status  int    `json:"status"`
+	Error   string `json:"error,omitempty"`
 	Millis  int64  `json:"millis"`
 	Outcome string `json:"outcome"`
 	Flagged bool   `json:"flagged"`
@@ -90,7 +91,7 @@ func newMetrics() *metrics {
 }
 
 // observe 记录一次代理请求。outcome 取值见 admin 页的分组，host 只保留主机名。
-func (m *metrics) observe(outcome, account, host, path, node string, status int, latency time.Duration, flagged bool) {
+func (m *metrics) observe(outcome, account, host, path, node string, status int, detail string, latency time.Duration, flagged bool) {
 	if m == nil {
 		return
 	}
@@ -140,6 +141,7 @@ func (m *metrics) observe(outcome, account, host, path, node string, status int,
 			Node:    node,
 			Path:    trimPath(path),
 			Status:  status,
+			Error:   detail,
 			Millis:  elapsed,
 			Outcome: outcome,
 			Flagged: flagged,
