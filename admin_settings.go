@@ -42,6 +42,23 @@ type settingsPayload struct {
 	} `json:"readOnly"`
 }
 
+// runtimeSettingsRequest 是设置页提交的运行参数。
+// 全部用指针：区分「没提交这个字段」和「显式改成 0 / 关闭」。
+type runtimeSettingsRequest struct {
+	PublicURL            *string `json:"publicUrl"`
+	MultiExit            *bool   `json:"multiExit"`
+	FailClosed           *bool   `json:"failClosed"`
+	RateLimit            *int    `json:"rateLimit"`
+	MaxInFlight          *int    `json:"maxInFlight"`
+	AccountRate          *int    `json:"accountRate"`
+	AccountBurst         *int    `json:"accountBurst"`
+	NodeRate             *int    `json:"nodeRate"`
+	NodeBurst            *int    `json:"nodeBurst"`
+	QueueMaxWaitMS       *int    `json:"queueMaxWaitMs"`
+	TrustProxyHeader     *bool   `json:"trustProxyHeaders"`
+	UpdateDownloadPrefix *string `json:"updateDownloadPrefix"`
+}
+
 func (s *proxyServer) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
@@ -52,22 +69,7 @@ func (s *proxyServer) handleAdminSettings(w http.ResponseWriter, r *http.Request
 	}
 
 	if r.Method == http.MethodPost {
-		var request struct {
-			// 都用指针：区分「没有这个字段」和「显式清空 / 关闭」，
-			// 否则只改开关的一次保存会把公开地址清空。
-			PublicURL            *string `json:"publicUrl"`
-			MultiExit            *bool   `json:"multiExit"`
-			FailClosed           *bool   `json:"failClosed"`
-			RateLimit            *int    `json:"rateLimit"`
-			MaxInFlight          *int    `json:"maxInFlight"`
-			AccountRate          *int    `json:"accountRate"`
-			AccountBurst         *int    `json:"accountBurst"`
-			NodeRate             *int    `json:"nodeRate"`
-			NodeBurst            *int    `json:"nodeBurst"`
-			QueueMaxWaitMS       *int    `json:"queueMaxWaitMs"`
-			TrustProxyHeader     *bool   `json:"trustProxyHeaders"`
-			UpdateDownloadPrefix *string `json:"updateDownloadPrefix"`
-		}
+		var request runtimeSettingsRequest
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8*1024)).Decode(&request); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求体不是合法 JSON"})
 			return
@@ -220,31 +222,23 @@ type runtimeSettings struct {
 // saveRuntimeSettings 校验并把可热改的参数写进配置库，同时更新内存。
 //
 // 校验在上限里做：这些值直接影响上游压力与内存占用，写错一个就可能把自己打挂。
-func (s *proxyServer) saveRuntimeSettings(request struct {
-	PublicURL            *string `json:"publicUrl"`
-	MultiExit            *bool   `json:"multiExit"`
-	FailClosed           *bool   `json:"failClosed"`
-	RateLimit            *int    `json:"rateLimit"`
-	MaxInFlight          *int    `json:"maxInFlight"`
-	AccountRate          *int    `json:"accountRate"`
-	AccountBurst         *int    `json:"accountBurst"`
-	NodeRate             *int    `json:"nodeRate"`
-	NodeBurst            *int    `json:"nodeBurst"`
-	QueueMaxWaitMS       *int    `json:"queueMaxWaitMs"`
-	TrustProxyHeader     *bool   `json:"trustProxyHeaders"`
-	UpdateDownloadPrefix *string `json:"updateDownloadPrefix"`
-}) error {
+func (s *proxyServer) saveRuntimeSettings(request runtimeSettingsRequest) error {
 	if s.config == nil {
 		return nil
 	}
 
+	// 两阶段保存：先把所有字段校验完，再统一落库并生效。
+	// 逐项写入时，中途某个字段非法会让前面的已经生效，界面却提示保存失败。
+	type pendingWrite struct{ key, value string }
+	var writes []pendingWrite
+	var applies []func()
 	changed := make([]string, 0, 8)
-	store := func(key, value string) error {
-		if err := s.config.setSetting(key, value); err != nil {
-			return err
-		}
+	stage := func(key, value string, apply func()) {
+		writes = append(writes, pendingWrite{key: key, value: value})
 		changed = append(changed, key+"="+value)
-		return nil
+		if apply != nil {
+			applies = append(applies, apply)
+		}
 	}
 
 	if request.RateLimit != nil {
@@ -252,60 +246,54 @@ func (s *proxyServer) saveRuntimeSettings(request struct {
 		if value < 0 || value > 100000 {
 			return errors.New("会话限流应在 0 到 100000 次/分之间")
 		}
-		if err := store("rate_limit_per_minute", itoa(int64(value))); err != nil {
-			return err
-		}
-		s.limiter.update(value, s.maxInFlightValue())
+		stage("rate_limit_per_minute", itoa(int64(value)), func() {
+			s.limiter.update(value, s.maxInFlightValue())
+		})
 	}
 	if request.MaxInFlight != nil {
 		value := *request.MaxInFlight
 		if value < 0 || value > 4096 {
 			return errors.New("全局并发应在 0 到 4096 之间")
 		}
-		if err := store("max_in_flight", itoa(int64(value))); err != nil {
-			return err
-		}
-		s.limiter.update(s.rateLimitValue(), value)
+		stage("max_in_flight", itoa(int64(value)), func() {
+			s.limiter.update(s.rateLimitValue(), value)
+		})
 	}
 	if request.AccountRate != nil {
 		value := *request.AccountRate
 		if value < 0 || value > 1000 {
 			return errors.New("学号限流应在 0 到 1000 次/秒之间")
 		}
-		if err := store("account_rate_limit", itoa(int64(value))); err != nil {
-			return err
-		}
-		s.accountLimiter.update(value, s.accountBurstValue(), s.queueMaxWaitValue())
+		stage("account_rate_limit", itoa(int64(value)), func() {
+			s.accountLimiter.update(value, s.accountBurstValue(), s.queueMaxWaitValue())
+		})
 	}
 	if request.AccountBurst != nil {
 		value := *request.AccountBurst
 		if value < 0 || value > 10000 {
 			return errors.New("学号突发容量应在 0 到 10000 之间")
 		}
-		if err := store("account_burst", itoa(int64(value))); err != nil {
-			return err
-		}
-		s.accountLimiter.update(s.accountRateValue(), value, s.queueMaxWaitValue())
+		stage("account_burst", itoa(int64(value)), func() {
+			s.accountLimiter.update(s.accountRateValue(), value, s.queueMaxWaitValue())
+		})
 	}
 	if request.NodeRate != nil {
 		value := *request.NodeRate
 		if value < 0 || value > 1000 {
 			return errors.New("节点限流应在 0 到 1000 次/秒之间")
 		}
-		if err := store("node_rate_limit", itoa(int64(value))); err != nil {
-			return err
-		}
-		s.nodeLimiter.update(value, s.nodeBurstValue(), s.queueMaxWaitValue())
+		stage("node_rate_limit", itoa(int64(value)), func() {
+			s.nodeLimiter.update(value, s.nodeBurstValue(), s.queueMaxWaitValue())
+		})
 	}
 	if request.NodeBurst != nil {
 		value := *request.NodeBurst
 		if value < 0 || value > 10000 {
 			return errors.New("节点突发容量应在 0 到 10000 之间")
 		}
-		if err := store("node_burst", itoa(int64(value))); err != nil {
-			return err
-		}
-		s.nodeLimiter.update(s.nodeRateValue(), value, s.queueMaxWaitValue())
+		stage("node_burst", itoa(int64(value)), func() {
+			s.nodeLimiter.update(s.nodeRateValue(), value, s.queueMaxWaitValue())
+		})
 	}
 	if request.QueueMaxWaitMS != nil {
 		value := *request.QueueMaxWaitMS
@@ -313,21 +301,18 @@ func (s *proxyServer) saveRuntimeSettings(request struct {
 			return errors.New("排队上限应在 0 到 300000 毫秒之间")
 		}
 		wait := time.Duration(value) * time.Millisecond
-		if err := store("queue_max_wait_ms", itoa(int64(value))); err != nil {
-			return err
-		}
-		s.accountLimiter.update(s.accountRateValue(), s.accountBurstValue(), wait)
-		s.nodeLimiter.update(s.nodeRateValue(), s.nodeBurstValue(), wait)
+		stage("queue_max_wait_ms", itoa(int64(value)), func() {
+			s.accountLimiter.update(s.accountRateValue(), s.accountBurstValue(), wait)
+			s.nodeLimiter.update(s.nodeRateValue(), s.nodeBurstValue(), wait)
+		})
 	}
 	if request.TrustProxyHeader != nil {
 		value := *request.TrustProxyHeader
-		if err := store("trust_proxy_headers", boolText(value)); err != nil {
-			return err
-		}
-		// 这个开关让代理相信客户端可伪造的请求头，必须在界面上明确提示风险。
-		s.trustProxyHeaders.Store(value)
+		stage("trust_proxy_headers", boolText(value), func() {
+			// 这个开关让代理相信客户端可伪造的请求头，界面上必须提示风险。
+			s.trustProxyHeaders.Store(value)
+		})
 	}
-
 	if request.UpdateDownloadPrefix != nil {
 		value := strings.TrimSpace(*request.UpdateDownloadPrefix)
 		if value != "" {
@@ -337,14 +322,23 @@ func (s *proxyServer) saveRuntimeSettings(request struct {
 			}
 			value = strings.TrimRight(value, "/")
 		}
-		if err := store("update_download_prefix", value); err != nil {
+		stage("update_download_prefix", value, nil)
+	}
+
+	if len(writes) == 0 {
+		return nil
+	}
+
+	for _, write := range writes {
+		if err := s.config.setSetting(write.key, write.value); err != nil {
 			return err
 		}
 	}
-
-	if len(changed) > 0 {
-		writeAuditTrail("settings_update", s.adminUser, strings.Join(changed, ","))
+	for _, apply := range applies {
+		apply()
 	}
+
+	writeAuditTrail("settings_update", s.adminUser, strings.Join(changed, ","))
 	return nil
 }
 

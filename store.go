@@ -30,7 +30,7 @@ const (
 	// NJP2 是「先 gzip 再 GCM」。cookie 的 domain/path 重复度高，实测能省一半以上，
 	// 顺带减少 WAL 增长与备份体积。读取时三种前缀都认，旧数据不需要迁移。
 	storeMagicSealedGzip = "NJP2"
-	sqliteHeader     = "SQLite format 3\x00"
+	sqliteHeader         = "SQLite format 3\x00"
 )
 
 // storeEntry 是一条「浏览器会话 → 上游 Cookie」的长期凭据。
@@ -338,9 +338,9 @@ func earliestExpiry(cookies []storedCookie, now time.Time) int64 {
 }
 
 // put 直接落库；SQLite 只改对应行，不需要旧版那种「攒一批再全量重写」。
-func (s *sessionStore) put(entry storeEntry) {
+func (s *sessionStore) put(entry storeEntry) error {
 	if !s.enabled() || s.db == nil || entry.SessionID == "" {
-		return
+		return nil
 	}
 	now := time.Now()
 	live := make([]storedCookie, 0, len(entry.Cookies))
@@ -351,7 +351,7 @@ func (s *sessionStore) put(entry storeEntry) {
 	}
 	if len(live) == 0 {
 		s.delete(entry.SessionID)
-		return
+		return nil
 	}
 	entry.Cookies = live
 	if entry.CreatedAt.IsZero() {
@@ -363,12 +363,12 @@ func (s *sessionStore) put(entry storeEntry) {
 	payload, err := json.Marshal(entry)
 	if err != nil {
 		s.recordError(err)
-		return
+		return err
 	}
 	sealed, err := s.seal(payload)
 	if err != nil {
 		s.recordError(err)
-		return
+		return err
 	}
 	_, err = s.db.Exec(
 		`INSERT INTO sessions (id, created_at, last_seen, expires_at, payload)
@@ -385,12 +385,13 @@ func (s *sessionStore) put(entry storeEntry) {
 	)
 	if err != nil {
 		s.recordError(err)
-		return
+		return err
 	}
 	s.mu.Lock()
 	s.lastSaveAt = time.Now()
 	s.lastErr = ""
 	s.mu.Unlock()
+	return nil
 }
 
 func (s *sessionStore) get(id string) (storeEntry, bool) {
@@ -606,4 +607,3 @@ func parseStoreKey(raw string) ([]byte, error) {
 	}
 	return nil, errors.New("PROXY_STORE_KEY must be 32 bytes encoded as base64 or hex")
 }
-

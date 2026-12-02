@@ -999,12 +999,12 @@ func (s *proxyServer) evictOneLocked() {
 }
 
 // persistLocked 把内存会话的 cookie 交给凭据库；调用方必须持有 s.mu。
-func (s *proxyServer) persistLocked(id string, session *proxySession) {
+func (s *proxyServer) persistLocked(id string, session *proxySession) error {
 	if s.store == nil || !s.store.enabled() {
-		return
+		return nil
 	}
 	ip, userAgent, account := session.meta()
-	s.store.put(storeEntry{
+	return s.store.put(storeEntry{
 		SessionID: id,
 		CreatedAt: session.createdAt,
 		LastSeen:  session.lastAccessAt,
@@ -1131,8 +1131,13 @@ func (s *proxyServer) flushDirty() {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, id := range ids {
-		if session := s.sessions[id]; session != nil {
-			s.persistLocked(id, session)
+		session := s.sessions[id]
+		if session == nil {
+			continue
+		}
+		if err := s.persistLocked(id, session); err != nil {
+			// 写失败就重新标脏，下一轮再试，别把这条会话从待写队列里丢掉。
+			s.markDirty(id)
 		}
 	}
 }
