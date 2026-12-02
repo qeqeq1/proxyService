@@ -45,6 +45,30 @@ PROXY_MIRROR=github # 始终官方
 
 升级就是重跑同一条命令；卸载加 `--uninstall`（Windows `-Uninstall`），配置和凭据库会保留。
 
+## 升级到指定版本
+
+`update-release.sh` 不依赖正在运行的旧版本，自己下载二进制、校验 sha256 与 Ed25519 签名、替换并重启，失败会换回 `.old`。
+
+```bash
+sudo bash deploy/update-release.sh --version v0.1.15
+```
+
+默认操作 8082 端口的 `njust-proxy-green`。其他实例用 `--unit`、`--conf`、`--bin`、`--port` 指定：
+
+```bash
+sudo bash deploy/update-release.sh --version v0.1.15 \
+  --unit njust-proxy --conf /etc/njust-proxy \
+  --bin /opt/njust-proxy/njust-proxy --port 8081
+```
+
+不能直连 GitHub 时加镜像前缀，拼接方式与后台「更新下载前缀」一致：
+
+```bash
+sudo bash deploy/update-release.sh --version v0.1.15 --mirror https://gh-proxy.com
+```
+
+需要同时把限流参数写成 2400 / 512 / 20 / 50 / 100 / 200，加 `--apply-limits`。这一步需要 `secrets.env` 里的后台密码。
+
 ## 忘记后台密码
 
 ```bash
