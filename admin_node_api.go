@@ -16,6 +16,9 @@ type adminNode struct {
 	Note      string `json:"note,omitempty"`
 	Enabled   bool   `json:"enabled"`
 	Online    bool   `json:"online"`
+	// Tunnel 是数据面隧道。Online 只代表 agent 在轮询心跳，
+	// 隧道断了照样 online，但请求会退回 controller 直连。
+	Tunnel    bool   `json:"tunnel"`
 	State     string `json:"state,omitempty"`
 	PublicIP  string `json:"publicIp,omitempty"`
 	Version   string `json:"version,omitempty"`
@@ -51,6 +54,7 @@ func (s *proxyServer) adminNodeRows() []adminNode {
 			rows[info.ID] = &adminNode{
 				ID:       info.ID,
 				Online:   true,
+				Tunnel:   info.Tunnel,
 				State:    info.State,
 				PublicIP: info.PublicIP,
 				Version:  info.Version,

@@ -1141,6 +1141,10 @@ function renderNodes(rows, controllerVersion) {
 function nodeStateHTML(n) {
   if (!n.enabled) return '<span class="badge bg-red-lt">已禁用</span>';
   if (!n.online) return '<span class="badge bg-yellow-lt">未上线</span>';
+  // 心跳在但隧道没建立：请求会退回 controller 直连，必须显式标出来。
+  if (!n.tunnel) {
+    return '<span class="badge bg-red-lt" title="agent 心跳正常，但数据面隧道未建立，请求会从 controller 直连发出">隧道断开</span>';
+  }
   if (n.state === "draining") return '<span class="badge bg-yellow-lt">降级 ' + esc(n.drainUntil || "") + "</span>";
   return '<span class="badge bg-green-lt">正常</span>';
 }

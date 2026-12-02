@@ -135,6 +135,8 @@ func (r *agentRuntime) snapshot() map[string]any {
 		"controller": r.Controller,
 		"version":    r.Version,
 		"connected":  r.Connected,
+		// connected 只表示控制面心跳；数据面通不通看 tunnel。
+		"tunnel":     r.Tunnel,
 		"uptime":     time.Since(r.StartedAt).Truncate(time.Second).String(),
 		"tasks":      r.Tasks.Load(),
 		"failures":   r.Failures.Load(),
