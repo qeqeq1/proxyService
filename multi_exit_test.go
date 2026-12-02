@@ -77,3 +77,37 @@ func TestSettingBoolParsing(t *testing.T) {
 		}
 	}
 }
+
+// 节点在后台创建、命令行没有令牌时，也必须允许开启多出口。
+func TestHasNodeCredentialWithDirectory(t *testing.T) {
+	config, err := openConfigStore(filepath.Join(t.TempDir(), "config.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer config.close()
+
+	directory := newNodeDirectory(config)
+	server := &proxyServer{nodeDir: directory}
+	if server.hasNodeCredential() {
+		t.Fatal("空目录不应认为有凭据")
+	}
+
+	if _, err := directory.Create("bj-1", "测试", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !server.hasNodeCredential() {
+		t.Fatal("登记过节点后应当认为有凭据")
+	}
+}
+
+// 共享令牌与按节点令牌同样满足条件。
+func TestHasNodeCredentialWithTokens(t *testing.T) {
+	shared := &proxyServer{agentToken: "shared"}
+	if !shared.hasNodeCredential() {
+		t.Fatal("共享令牌应满足条件")
+	}
+	perNode := &proxyServer{nodeTokens: map[string]string{"a": "b"}}
+	if !perNode.hasNodeCredential() {
+		t.Fatal("按节点令牌应满足条件")
+	}
+}

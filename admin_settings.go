@@ -89,9 +89,9 @@ func (s *proxyServer) handleAdminSettings(w http.ResponseWriter, r *http.Request
 
 		if request.MultiExit != nil {
 			enabled := *request.MultiExit
-			if enabled && s.agentToken == "" && len(s.nodeTokens) == 0 {
+			if enabled && !s.hasNodeCredential() {
 				writeJSON(w, http.StatusBadRequest, map[string]string{
-					"error": "没有配置节点令牌，先设置 --node-token 或 --node-tokens 再启用",
+					"error": "还没有任何节点凭据：先在「出口节点」添加节点，或设置 --node-token",
 				})
 				return
 			}
@@ -428,4 +428,24 @@ func (s *proxyServer) loadRuntimeSettings() {
 	rate, inFlight := s.limiter.settings()
 	log.Printf("[settings] 生效值 rate=%d/min maxInFlight=%d account=%d/%d node=%d/%d wait=%s trustProxy=%v",
 		rate, inFlight, accountRate, accountBurst, nodeRate, nodeBurst, wait, s.trustProxyHeaders.Load())
+}
+
+// hasNodeCredential 判断是否存在可用的节点认证方式。
+//
+// 三种来源：共享令牌、按节点配置的令牌、后台节点目录里登记过的节点。
+// 只检查前两种会漏掉最常见的情况——节点是在后台创建的，令牌以哈希形式
+// 存在 config.db，命令行自然为空。
+func (s *proxyServer) hasNodeCredential() bool {
+	if s.agentToken != "" || len(s.nodeTokens) > 0 {
+		return true
+	}
+	if s.nodeDir == nil {
+		return false
+	}
+	for _, record := range s.nodeDir.PublicList() {
+		if record.Enabled {
+			return true
+		}
+	}
+	return false
 }
