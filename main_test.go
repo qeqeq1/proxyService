@@ -288,12 +288,14 @@ func TestRedirectLimit(t *testing.T) {
 func TestHasActiveLoginFollowsCookieJar(t *testing.T) {
 	upstream, _ := countingUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/njlgdx/login":
-			http.SetCookie(w, &http.Cookie{Name: "JSESSIONID", Value: "synthetic", Path: "/njlgdx"})
-		case "/njlgdx/logout":
-			http.SetCookie(w, &http.Cookie{Name: "JSESSIONID", Value: "", Path: "/njlgdx", MaxAge: -1})
-		case "/other/empty":
-			http.SetCookie(w, &http.Cookie{Name: "JSESSIONID", Value: "", Path: "/"})
+		case "/ids/login":
+			// 登录成功：CAS 下发 CASTGC。
+			http.SetCookie(w, &http.Cookie{Name: "CASTGC", Value: "synthetic", Path: "/authserver"})
+		case "/ids/logout":
+			http.SetCookie(w, &http.Cookie{Name: "CASTGC", Value: "", Path: "/authserver", MaxAge: -1})
+		case "/ids/page":
+			// 只打开登录页：会拿到 JSESSIONID，但没有 CASTGC。
+			http.SetCookie(w, &http.Cookie{Name: "JSESSIONID", Value: "flow-only", Path: "/authserver"})
 		}
 	})
 	server := newTestServer(t, upstream.URL)
@@ -306,23 +308,23 @@ func TestHasActiveLoginFollowsCookieJar(t *testing.T) {
 		}
 	}
 
-	send("/other/empty")
+	send("/ids/page")
 	if session.hasActiveLogin() {
-		t.Fatal("empty JSESSIONID counted as login")
+		t.Fatal("只有 JSESSIONID 不应算已登录")
 	}
-	send("/njlgdx/login")
+	send("/ids/login")
 	if !session.hasActiveLogin() {
-		t.Fatal("path-scoped JSESSIONID not detected")
+		t.Fatal("CASTGC 没有被识别为已登录")
 	}
-	send("/njlgdx/logout")
+	send("/ids/logout")
 	if session.hasActiveLogin() {
-		t.Fatal("expired JSESSIONID still counted as login")
+		t.Fatal("CASTGC 已删除仍算已登录")
 	}
 }
 
 func TestConcurrentSendAndHasActiveLogin(t *testing.T) {
 	upstream, _ := countingUpstream(t, func(w http.ResponseWriter, r *http.Request) {
-		http.SetCookie(w, &http.Cookie{Name: "JSESSIONID", Value: "synthetic-only", Path: "/"})
+		http.SetCookie(w, &http.Cookie{Name: "CASTGC", Value: "synthetic-only", Path: "/"})
 		io.WriteString(w, "ok")
 	})
 	server := newTestServer(t, upstream.URL)
@@ -344,7 +346,7 @@ func TestConcurrentSendAndHasActiveLogin(t *testing.T) {
 	}
 	group.Wait()
 	if !session.hasActiveLogin() {
-		t.Fatal("JSESSIONID not detected after concurrent requests")
+		t.Fatal("并发请求后 CASTGC 没有被识别")
 	}
 }
 
@@ -392,7 +394,7 @@ func TestPolicyWildcardSuffixAndCIDR(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := map[string]bool{
-		"https://bkjw.njust.edu.cn/njlgdx/x":   true,
+		"https://bkjw.njust.edu.cn/njlgdx/x":    true,
 		"https://ehall2.njust.edu.cn:443/login": true,
 		"http://ehall.njust.edu.cn/":            true,
 		"http://202.119.81.112:9080/x":          true,

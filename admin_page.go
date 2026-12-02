@@ -50,6 +50,9 @@ const adminPageHTML = `<!DOCTYPE html>
   </header>
 
   <div class="page-wrapper">
+    <div class="container-xl pt-3" id="freezeBannerWrap" style="display:none">
+      <div class="alert alert-danger mb-0" id="freezeBanner"></div>
+    </div>
     <div class="page-header d-print-none">
       <div class="container-xl">
         <ul class="nav nav-tabs" id="mainTabs">
@@ -329,6 +332,15 @@ const adminPageHTML = `<!DOCTYPE html>
               关闭时所有请求由本机直连。打开后按节点负载分派，保存立即生效，不需要重启。
             </div>
 
+            <div class="form-check form-switch mb-1">
+              <input class="form-check-input" type="checkbox" id="settingFailClosed" onchange="saveFailClosed()">
+              <label class="form-check-label" for="settingFailClosed">无可用节点时拒绝请求</label>
+            </div>
+            <div class="form-text text-secondary mb-3">
+              打开后，多出口开启但没有可用节点时直接返回 503，不退回本机出口。
+              退回本机会把 controller 的公网 IP 暴露给上游，一旦被风控冻结，所有用户一起不可用。
+            </div>
+
             <hr>
             <label class="form-label">限流与运行参数</label>
             <div class="row g-2">
@@ -408,7 +420,10 @@ const adminPageHTML = `<!DOCTYPE html>
         <div class="card mt-3" data-page="logs">
           <div class="card-header">
             <h3 class="card-title">冻结记录</h3>
-            <div class="card-actions text-secondary small">命中冻结页时保存原文，保留最近 100 条或 30 天</div>
+            <div class="card-actions text-secondary small">
+              命中冻结页时保存原文，保留最近 100 条或 30 天
+              <button class="btn btn-sm btn-outline-danger ms-2" onclick="clearFreezes()">清空</button>
+            </div>
           </div>
           <div class="card-body">
             <div class="table-responsive">
@@ -623,6 +638,18 @@ async function loadInner() {
   const errorRate = total > 0 ? ((metrics.totalErrors || 0) * 100 / total) : 0;
 
   document.getElementById("versionBadge").textContent = status.version || "-";
+
+  // 冻结页命中说明出口 IP 已经被上游风控，必须显眼提示，不能埋在日志里。
+  const bannerWrap = document.getElementById("freezeBannerWrap");
+  if ((status.freezeRecent || 0) > 0) {
+    const node = status.freezeLastNode ? esc(status.freezeLastNode) : "本机";
+    document.getElementById("freezeBanner").innerHTML =
+      "最近一小时命中冻结页 " + status.freezeRecent + " 次，最后一次 " +
+      esc(status.freezeLast || "") + "，出口 " + node + "。请检查该出口是否已被上游封禁。";
+    bannerWrap.style.display = "";
+  } else {
+    bannerWrap.style.display = "none";
+  }
   document.getElementById("cards").innerHTML =
     card("内存会话", (status.sessions || 0) + " / " + (status.maxSessions || "-")) +
     card("凭据库条目", (store.entries || 0) + " / " + (store.maxEntries || "-")) +
@@ -903,6 +930,7 @@ function renderSettings(data) {
 function fillSettingsForm(data) {
   document.getElementById("settingPublicUrl").value = data.publicUrl || "";
   document.getElementById("settingMultiExit").checked = !!data.multiExit;
+  document.getElementById("settingFailClosed").checked = data.failClosed !== false;
   applyRuntimeValues(data);
   document.getElementById("settingDownloadPrefix").value = data.updateDownloadPrefix || "";
 }
@@ -1010,6 +1038,24 @@ async function saveTrustProxy() {
   hint.textContent = toggle.checked ? "已开始信任反向代理头。" : "已停止信任反向代理头。";
 }
 
+async function saveFailClosed() {
+  const toggle = document.getElementById("settingFailClosed");
+  const response = await fetch("/__admin__/api/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ failClosed: toggle.checked })
+  });
+  const result = await response.json();
+  if (!response.ok) {
+    toggle.checked = !toggle.checked;
+    document.getElementById("multiExitHint").textContent = result.error || "保存失败";
+    return;
+  }
+  document.getElementById("multiExitHint").textContent = toggle.checked
+    ? "已开启：没有可用节点时直接拒绝，不退回本机出口。"
+    : "已关闭：没有可用节点时会退回本机出口。";
+}
+
 async function saveMultiExit() {
   const toggle = document.getElementById("settingMultiExit");
   const hint = document.getElementById("multiExitHint");
@@ -1055,6 +1101,14 @@ function renderRecentRequests(items) {
           "</td><td>" + (item.millis || 0) + " ms</td></tr>";
       }).join("")
     : '<tr><td colspan="7" class="text-secondary">还没有请求</td></tr>';
+}
+
+async function clearFreezes() {
+  if (!confirm("确认清空全部冻结记录？原文会一并删除，无法恢复。")) return;
+  const response = await fetch("/__admin__/api/freezes", { method: "POST" });
+  const result = await response.json();
+  if (!response.ok) { alert(result.error || "清空失败"); return; }
+  load();
 }
 
 function renderFreezes(items) {

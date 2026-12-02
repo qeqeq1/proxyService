@@ -29,6 +29,8 @@ type settingsPayload struct {
 	UpdateDownloadPrefix string `json:"updateDownloadPrefix"`
 	// MultiExit 控制是否把上游请求交给出口节点，保存后立即生效。
 	MultiExit bool `json:"multiExit"`
+	// FailClosed 为真时没有可用节点直接拒绝，不退回本机出口。
+	FailClosed bool `json:"failClosed"`
 	// 只读展示，来自启动参数。
 	ReadOnly struct {
 		SessionTTL    string `json:"sessionTtl"`
@@ -53,16 +55,17 @@ func (s *proxyServer) handleAdminSettings(w http.ResponseWriter, r *http.Request
 		var request struct {
 			// 都用指针：区分「没有这个字段」和「显式清空 / 关闭」，
 			// 否则只改开关的一次保存会把公开地址清空。
-			PublicURL        *string `json:"publicUrl"`
-			MultiExit        *bool   `json:"multiExit"`
-			RateLimit        *int    `json:"rateLimit"`
-			MaxInFlight      *int    `json:"maxInFlight"`
-			AccountRate      *int    `json:"accountRate"`
-			AccountBurst     *int    `json:"accountBurst"`
-			NodeRate         *int    `json:"nodeRate"`
-			NodeBurst        *int    `json:"nodeBurst"`
-			QueueMaxWaitMS   *int    `json:"queueMaxWaitMs"`
-			TrustProxyHeader *bool   `json:"trustProxyHeaders"`
+			PublicURL            *string `json:"publicUrl"`
+			MultiExit            *bool   `json:"multiExit"`
+			FailClosed           *bool   `json:"failClosed"`
+			RateLimit            *int    `json:"rateLimit"`
+			MaxInFlight          *int    `json:"maxInFlight"`
+			AccountRate          *int    `json:"accountRate"`
+			AccountBurst         *int    `json:"accountBurst"`
+			NodeRate             *int    `json:"nodeRate"`
+			NodeBurst            *int    `json:"nodeBurst"`
+			QueueMaxWaitMS       *int    `json:"queueMaxWaitMs"`
+			TrustProxyHeader     *bool   `json:"trustProxyHeaders"`
 			UpdateDownloadPrefix *string `json:"updateDownloadPrefix"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8*1024)).Decode(&request); err != nil {
@@ -104,6 +107,16 @@ func (s *proxyServer) handleAdminSettings(w http.ResponseWriter, r *http.Request
 			writeAuditTrail("settings_update", s.adminUser, "multi_exit="+boolText(enabled))
 		}
 
+		if request.FailClosed != nil {
+			enabled := *request.FailClosed
+			if err := s.config.setSetting("fail_closed", boolText(enabled)); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			s.failClosed.Store(enabled)
+			writeAuditTrail("settings_update", s.adminUser, "fail_closed="+boolText(enabled))
+		}
+
 		if err := s.saveRuntimeSettings(request); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
@@ -111,8 +124,9 @@ func (s *proxyServer) handleAdminSettings(w http.ResponseWriter, r *http.Request
 	}
 
 	payload := settingsPayload{
-		PublicURL: s.config.setting("public_url", ""),
-		MultiExit: s.multiExit.Load(),
+		PublicURL:  s.config.setting("public_url", ""),
+		MultiExit:  s.multiExit.Load(),
+		FailClosed: s.failClosed.Load(),
 	}
 	if s.limiter != nil {
 		payload.RateLimit, payload.MaxInFlight = s.limiter.settings()
@@ -207,16 +221,17 @@ type runtimeSettings struct {
 //
 // 校验在上限里做：这些值直接影响上游压力与内存占用，写错一个就可能把自己打挂。
 func (s *proxyServer) saveRuntimeSettings(request struct {
-	PublicURL        *string `json:"publicUrl"`
-	MultiExit        *bool   `json:"multiExit"`
-	RateLimit        *int    `json:"rateLimit"`
-	MaxInFlight      *int    `json:"maxInFlight"`
-	AccountRate      *int    `json:"accountRate"`
-	AccountBurst     *int    `json:"accountBurst"`
-	NodeRate         *int    `json:"nodeRate"`
-	NodeBurst        *int    `json:"nodeBurst"`
-	QueueMaxWaitMS   *int    `json:"queueMaxWaitMs"`
-	TrustProxyHeader *bool   `json:"trustProxyHeaders"`
+	PublicURL            *string `json:"publicUrl"`
+	MultiExit            *bool   `json:"multiExit"`
+	FailClosed           *bool   `json:"failClosed"`
+	RateLimit            *int    `json:"rateLimit"`
+	MaxInFlight          *int    `json:"maxInFlight"`
+	AccountRate          *int    `json:"accountRate"`
+	AccountBurst         *int    `json:"accountBurst"`
+	NodeRate             *int    `json:"nodeRate"`
+	NodeBurst            *int    `json:"nodeBurst"`
+	QueueMaxWaitMS       *int    `json:"queueMaxWaitMs"`
+	TrustProxyHeader     *bool   `json:"trustProxyHeaders"`
 	UpdateDownloadPrefix *string `json:"updateDownloadPrefix"`
 }) error {
 	if s.config == nil {

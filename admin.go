@@ -20,6 +20,10 @@ type adminStatus struct {
 	CredentialTTL string       `json:"credentialTtl"`
 	Store         storeStats   `json:"store"`
 	Limiter       limiterStats `json:"limiter"`
+	// 最近一小时的冻结次数与最后一条，用于页面顶部告警。
+	FreezeRecent   int    `json:"freezeRecent"`
+	FreezeLast     string `json:"freezeLast,omitempty"`
+	FreezeLastNode string `json:"freezeLastNode,omitempty"`
 }
 
 type sessionRow struct {
@@ -106,6 +110,9 @@ func (s *proxyServer) adminStatusSnapshot() adminStatus {
 	}
 	if s.store != nil {
 		status.Store = s.store.stats()
+	}
+	if s.freezes != nil {
+		status.FreezeRecent, status.FreezeLast, status.FreezeLastNode = s.freezes.recentStats(time.Now())
 	}
 	return status
 }
@@ -207,6 +214,7 @@ func (s *proxyServer) handleAdminKick(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 
+	writeAuditTrail("session_kick", s.adminUser, target)
 	// 「踢出」必须是彻底清除：只删内存、留着凭据库，用户一刷新就会恢复，
 	// 看起来像没踢掉。所以内存和凭据库一起删。
 	if kickedID != "" {
@@ -255,6 +263,7 @@ func (s *proxyServer) handleAdminPurge(w http.ResponseWriter, r *http.Request) {
 	if removed > 0 && s.store != nil {
 		_ = s.store.flush()
 	}
+	writeAuditTrail("session_purge", s.adminUser, "older="+age.String()+" removed="+strconv.Itoa(removed))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "purged": removed, "older": age.String()})
 }
 

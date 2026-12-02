@@ -1,13 +1,13 @@
 package main
 
 import (
-	"github.com/hashicorp/yamux"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/hashicorp/yamux"
 	"net/http"
 	"net/url"
 	"sort"
@@ -27,13 +27,17 @@ const (
 	// 单个任务从派发到结果的等待上限。
 	nodeTaskTimeout = 40 * time.Second
 	// 命中冻结页后该节点冷却多久再自动恢复。
-	nodeFreezeCooldown = 10 * time.Minute
+	nodeFreezeCooldown = nodeFreezeBase
 	// 超过这么久没有心跳的节点从列表里移除。
 	nodeIdleTTL = 2 * time.Minute
 	// 单节点同时排队 + 执行中的上限，超过就不再派给它。
 	nodeMaxInflight = 16
 	// 一次失败后隔离这么久，期间不再派任务；用户重试会落到别的节点。
 	nodeQuarantineWindow = 30 * time.Second
+	// 冻结后的首次冷却。连续冻结按倍数延长，避免在对方封禁期内反复撞。
+	nodeFreezeBase = 5 * time.Minute
+	// 连续冻结超过这个间隔就重新计数，说明上一次封禁已经过去了。
+	nodeFreezeResetAfter = time.Hour
 	// 节点队列满时最多等这么久，超过才算失败。
 	nodeQueueWait = 10 * time.Second
 )
@@ -75,9 +79,12 @@ type agentNode struct {
 	State      string // healthy / draining
 	DrainUntil time.Time
 	Freezes    int64
-	Tasks      int64
-	Errors     int64
-	Inflight   int
+	// FreezeStreak 是连续冻结次数，用于指数退避；超过一小时没有新冻结会清零。
+	FreezeStreak int
+	lastFreezeAt time.Time
+	Tasks        int64
+	Errors       int64
+	Inflight     int
 	// Weight 与 MaxTasks 由后台人工指定：低配设备设小权重、低上限。
 	Weight   int
 	MaxTasks int
@@ -233,12 +240,32 @@ func (n *agentNode) deliverStarted(id string) bool {
 func (n *agentNode) freeze(now time.Time, ip string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.State = "draining"
-	n.DrainUntil = now.Add(nodeFreezeCooldown)
+
+	// 距离上次冻结太久，说明封禁期已过，重新从最短冷却开始。
+	if n.lastFreezeAt.IsZero() || now.Sub(n.lastFreezeAt) > nodeFreezeResetAfter {
+		n.FreezeStreak = 0
+	}
+	n.FreezeStreak++
+	n.lastFreezeAt = now
 	n.Freezes++
+
+	n.State = "draining"
+	n.DrainUntil = now.Add(freezeBackoff(n.FreezeStreak))
 	if ip != "" {
 		n.PublicIP = ip
 	}
+}
+
+// freezeBackoff 返回第 streak 次连续冻结的冷却时长：5 分钟起，每次翻倍，上限 2 小时。
+func freezeBackoff(streak int) time.Duration {
+	if streak <= 1 {
+		return nodeFreezeBase
+	}
+	cooldown := nodeFreezeBase << (streak - 1)
+	if cooldown > 2*time.Hour {
+		cooldown = 2 * time.Hour
+	}
+	return cooldown
 }
 
 // nodeRegistry 管所有出口节点，以及「会话 -> 节点」的粘性绑定。
@@ -450,22 +477,22 @@ func (r *nodeRegistry) Cleanup(now time.Time) []string {
 
 // nodeInfo 是后台展示用的快照。
 type nodeInfo struct {
-	ID         string `json:"id"`
-	State      string `json:"state"`
-	PublicIP   string `json:"publicIp,omitempty"`
-	Version    string `json:"version,omitempty"`
-	Pool       string `json:"pool,omitempty"`
-	Freezes    int64  `json:"freezes"`
-	Tasks      int64  `json:"tasks"`
-	Errors     int64  `json:"errors"`
-	Inflight   int    `json:"inflight"`
+	ID       string `json:"id"`
+	State    string `json:"state"`
+	PublicIP string `json:"publicIp,omitempty"`
+	Version  string `json:"version,omitempty"`
+	Pool     string `json:"pool,omitempty"`
+	Freezes  int64  `json:"freezes"`
+	Tasks    int64  `json:"tasks"`
+	Errors   int64  `json:"errors"`
+	Inflight int    `json:"inflight"`
 	// Tunnel 表示该节点是否已建立多路复用隧道；没有隧道的节点不会被派发。
-	Tunnel   bool `json:"tunnel"`
-	Weight   int       `json:"weight"`
-	MaxTasks int       `json:"maxTasks"`
-	Host     *hostInfo `json:"host,omitempty"`
-	LastSeen   string `json:"lastSeen"`
-	DrainUntil string `json:"drainUntil,omitempty"`
+	Tunnel     bool      `json:"tunnel"`
+	Weight     int       `json:"weight"`
+	MaxTasks   int       `json:"maxTasks"`
+	Host       *hostInfo `json:"host,omitempty"`
+	LastSeen   string    `json:"lastSeen"`
+	DrainUntil string    `json:"drainUntil,omitempty"`
 }
 
 func (r *nodeRegistry) Snapshot() []nodeInfo {

@@ -162,6 +162,52 @@ func (a *freezeArchive) prune() error {
 	return nil
 }
 
+// recentStats 统计最近一小时的冻结次数，以及最后一条的时间与出口。
+func (a *freezeArchive) recentStats(now time.Time) (count int, last string, lastNode string) {
+	if a == nil {
+		return 0, "", ""
+	}
+	items := a.List()
+	if len(items) == 0 {
+		return 0, "", ""
+	}
+	deadline := now.Add(-time.Hour)
+	for _, item := range items {
+		at, err := time.ParseInLocation("2006-01-02 15:04:05", item.At, time.Local)
+		if err != nil {
+			continue
+		}
+		if at.After(deadline) {
+			count++
+		}
+	}
+	latest := items[0]
+	last = latest.At
+	lastNode = latest.NodeID
+	return count, last, lastNode
+}
+
+// Clear 删除全部归档原文与索引。后台手动清理时调用。
+func (a *freezeArchive) Clear() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	entries, err := os.ReadDir(a.dir)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if err := os.Remove(filepath.Join(a.dir, entry.Name())); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	a.items = nil
+	return nil
+}
+
 func (a *freezeArchive) List() []freezeCase {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -214,11 +260,25 @@ func (s *proxyServer) recordFreeze(session *proxySession, targetURL string, node
 	s.freezes.Save(item, body)
 }
 
-// handleAdminFreezes 返回冻结记录列表。
+// handleAdminFreezes 返回冻结记录列表；POST 表示清空全部记录。
 func (s *proxyServer) handleAdminFreezes(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
 	}
+	if r.Method == http.MethodPost {
+		if s.freezes == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "冻结归档未启用"})
+			return
+		}
+		if err := s.freezes.Clear(); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeAuditTrail("freeze_clear", s.adminUser, "清空冻结记录")
+		writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})
+		return
+	}
+
 	items := []freezeCase{}
 	if s.freezes != nil {
 		items = s.freezes.List()

@@ -243,6 +243,9 @@ func (c *tunnelConn) Read(buffer []byte) (int, error) {
 	return c.reader.Read(buffer)
 }
 
+// errNoExitNode 表示多出口开着、但没有可用节点，且不允许退回本机。
+var errNoExitNode = errors.New("当前没有可用出口节点")
+
 // routingTransport 按当前开关与粘性节点决定这次请求走隧道还是直连。
 //
 // 放在 RoundTrip 而不是构造时固定，是为了让后台的「多出口派发」开关立即生效，
@@ -269,6 +272,11 @@ func (t *routingTransport) RoundTrip(request *http.Request) (*http.Response, err
 				route.node = node.ID
 			}
 			return t.owner.transportForNode(node).RoundTrip(request)
+		}
+		// 没有可用出口时不要退回本机：那等于把 controller 的公网 IP 暴露给上游，
+		// 一旦被风控冻结，所有用户一起不可用。
+		if t.owner.failClosed.Load() {
+			return nil, errNoExitNode
 		}
 	}
 	return t.direct.RoundTrip(request)

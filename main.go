@@ -106,7 +106,9 @@ type proxyServer struct {
 	//
 	// 节点表始终存在、路由始终注册：开关只在派发处判断，所以后台可以热切换，
 	// agent 也可以先上线待命。关闭时 agent 的 poll 返回 disabled，不会领到任务。
-	multiExit    atomic.Bool
+	multiExit atomic.Bool
+	// failClosed 为真时，多出口打开但没有可用节点直接失败，不退回本机出口。
+	failClosed   atomic.Bool
 	updateMu     sync.Mutex
 	lastUpdate   cachedUpdate
 	artifactMu   sync.RWMutex
@@ -452,6 +454,7 @@ func main() {
 		// 初始值：命令行 --agent-mode=controller 视为启用；否则读配置库。
 		enabled := strings.EqualFold(*agentMode, "controller") || config.settingBool("multi_exit_enabled", false)
 		server.multiExit.Store(enabled)
+		server.failClosed.Store(config.settingBool("fail_closed", true))
 		if enabled && server.agentToken == "" && len(server.nodeTokens) == 0 {
 			log.Printf("warning: 已启用多出口，但没有配置 --node-token 或 --node-tokens，agent 无法注册")
 		}
@@ -747,6 +750,10 @@ func (s *proxyServer) handleRequest(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, errTargetNotAllowed):
 			outcome = "target_denied"
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "代理目标不被允许"})
+		case errors.Is(err, errNoExitNode):
+			outcome = "no_exit_node"
+			w.Header().Set("Retry-After", "5")
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "当前没有可用出口节点，请稍后重试"})
 		case isTimeoutError(err):
 			outcome = "upstream_timeout"
 			writeJSON(w, http.StatusGatewayTimeout, map[string]string{"error": "上游响应超时"})
@@ -1145,10 +1152,13 @@ func (s *proxySession) touch() {
 	s.lastAccessAt = time.Now()
 }
 
-// hasActiveLogin 只看凭据罐里还有没有非空的 JSESSIONID。
-// trackingJar 记录了所有路径下的 cookie，不再需要按 scope 逐个查。
+// hasActiveLogin 判断是否真的登录过。
+//
+// 不能看 JSESSIONID：打开 CAS 登录页本身就会拿到 ids 的 JSESSIONID，
+// 那样没登录的会话也会显示已登录。CASTGC 是 CAS 登录成功后才下发的票据，
+// ehall 走 MOD_AUTH_CAS，两个都算。
 func (s *proxySession) hasActiveLogin() bool {
-	return s.jar.hasCookie("JSESSIONID")
+	return s.jar.hasCookie("CASTGC") || s.jar.hasCookie("MOD_AUTH_CAS")
 }
 
 func (s *proxySession) cookieScopes() []*url.URL {
