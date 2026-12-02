@@ -10,19 +10,19 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
-// 隧道必须能在 https 下完成 TLS 握手并跑通 CONNECT。
+// 隧道必须能在 https 下完成 WebSocket 升级并双向传字节。
 //
-// 这里用一个自签名的 TLS 服务端模拟 controller：先握手，再收 CONNECT，
-// 回 200，然后原样回显一行数据。之前两个问题都会卡在这条路径上：
-//  1. 地址不带端口时 net.Dial 直接报错；
-//  2. tls.Client 没设 ServerName 时握手失败。
+// 这里用一个自签名的 TLS 服务端模拟 controller：校验节点身份头、完成升级、
+// 回显一条消息。覆盖三处：地址补端口、TLS ServerName、Upgrade 握手。
 func TestDialTunnelOverTLS(t *testing.T) {
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect {
-			t.Errorf("期望 CONNECT，收到 %s", r.Method)
-			http.Error(w, "want CONNECT", http.StatusBadRequest)
+		if !websocket.IsWebSocketUpgrade(r) {
+			t.Errorf("期望 WebSocket 升级，收到 %s %s", r.Method, r.URL.Path)
+			http.Error(w, "want websocket", http.StatusBadRequest)
 			return
 		}
 		if r.URL.Path != "/__agent__/tunnel" {
@@ -31,22 +31,17 @@ func TestDialTunnelOverTLS(t *testing.T) {
 		if r.Header.Get("X-Node-ID") != "test-node" || r.Header.Get("X-Node-Token") != "test-token" {
 			t.Errorf("节点身份头不对：%v", r.Header)
 		}
-		hijacker, ok := w.(http.Hijacker)
-		if !ok {
-			t.Error("连接不支持接管")
-			return
-		}
-		conn, buffered, err := hijacker.Hijack()
+		conn, err := tunnelUpgrader.Upgrade(w, r, nil)
 		if err != nil {
 			t.Error(err)
 			return
 		}
 		defer conn.Close()
-		buffered.WriteString("HTTP/1.1 200 OK\r\n\r\n")
-		buffered.Flush()
-		line, _ := buffered.ReadString('\n')
-		buffered.WriteString("echo:" + line)
-		buffered.Flush()
+		_, message, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		_ = conn.WriteMessage(websocket.BinaryMessage, append([]byte("echo:"), message...))
 	}))
 	server.StartTLS()
 	defer server.Close()
@@ -74,7 +69,7 @@ func TestDialTunnelOverTLS(t *testing.T) {
 	}
 	defer conn.Close()
 
-	if _, err := conn.Write([]byte("ping\n")); err != nil {
+	if _, err := conn.Write([]byte("ping")); err != nil {
 		t.Fatalf("写入失败: %v", err)
 	}
 	if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
@@ -85,7 +80,73 @@ func TestDialTunnelOverTLS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取失败: %v", err)
 	}
-	if got := string(buffer[:n]); got != "echo:ping\n" {
+	if got := string(buffer[:n]); got != "echo:ping" {
 		t.Fatalf("收到 %q，期望 echo:ping", got)
+	}
+}
+
+// controller 侧的升级入口要真的把隧道挂到节点上。
+func TestHandleAgentTunnelWebSocket(t *testing.T) {
+	registry := newNodeRegistry()
+	if _, err := registry.Register("n1", "tok", "v1", "127.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	server := &proxyServer{nodes: registry, agentToken: "tok"}
+	httpServer := httptest.NewServer(http.HandlerFunc(server.handleAgentTunnel))
+	defer httpServer.Close()
+
+	header := http.Header{}
+	header.Set("X-Node-ID", "n1")
+	header.Set("X-Node-Token", "tok")
+	header.Set("X-Node-Version", "v1")
+
+	target := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/__agent__/tunnel"
+	dialer := websocket.Dialer{Subprotocols: []string{tunnelSubprotocol}}
+	conn, response, err := dialer.Dial(target, header)
+	if err != nil {
+		t.Fatalf("升级失败: %v", err)
+	}
+	defer conn.Close()
+
+	if response.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("状态码 = %d，期望 101", response.StatusCode)
+	}
+	if got := conn.Subprotocol(); got != tunnelSubprotocol {
+		t.Fatalf("子协议 = %q，期望 %q", got, tunnelSubprotocol)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if node := registry.get("n1"); node != nil && node.hasTunnel() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("隧道没有挂到节点上")
+}
+
+// 没有 Upgrade 头的普通请求必须被拒绝，不能当成隧道。
+func TestHandleAgentTunnelRejectsPlainRequest(t *testing.T) {
+	registry := newNodeRegistry()
+	if _, err := registry.Register("n1", "tok", "v1", "127.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	server := &proxyServer{nodes: registry, agentToken: "tok"}
+	httpServer := httptest.NewServer(http.HandlerFunc(server.handleAgentTunnel))
+	defer httpServer.Close()
+
+	request, err := http.NewRequest(http.MethodGet, httpServer.URL+"/__agent__/tunnel", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("X-Node-ID", "n1")
+	request.Header.Set("X-Node-Token", "tok")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("状态码 = %d，期望 405", response.StatusCode)
 	}
 }

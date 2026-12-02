@@ -14,8 +14,9 @@
 ```
 agent 主动连 controller（NAT 后也能用）
        │
-       └── CONNECT /__agent__/tunnel  带 X-Node-ID / X-Node-Token / X-Node-Version
-           controller 回 200，hijack 之后这条连接交给 yamux
+       └── GET /__agent__/tunnel   Upgrade: njust-yamux
+           带 X-Node-ID / X-Node-Token / X-Node-Version
+           controller 回 101 Switching Protocols，之后这条连接交给 yamux
 ```
 
 一条 yamux 会话承载所有上游连接。controller 每需要一个 TCP 连接，就在会话上开一条流：
@@ -72,3 +73,25 @@ njust-proxy --agent-mode=agent \
   --controller-url https://proxy-sh.njust.store \
   --node-id bj-1 --node-token <令牌>
 ```
+
+## 反向代理
+
+隧道走 WebSocket 升级，不用 CONNECT。CONNECT 是正向代理语义，nginx 的 HTTP
+模块直接回 400，只有编译第三方模块或走 stream 层才能过；Upgrade 是反代普遍
+支持的，配置三行即可。
+
+站点的 `location` 里需要放开升级并关掉缓冲：
+
+```nginx
+location /__agent__/tunnel {
+    proxy_pass http://127.0.0.1:8082;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 3600s;
+    proxy_buffering off;
+}
+```
+
+`proxy_read_timeout` 必须放大，隧道空闲超过 60 秒会被默认值切断。升级完成后
+这条连接是长连接，nginx 不会再看 HTTP 语义。

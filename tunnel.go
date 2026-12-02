@@ -5,13 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"io"
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/hashicorp/yamux"
 )
 
@@ -43,13 +44,9 @@ func tunnelConfig() *yamux.Config {
 
 // handleAgentTunnel 处理 agent 主动建立的隧道连接。
 //
-// 用 CONNECT 而不是 WebSocket：标准库能直接 hijack，不需要额外依赖，
-// nginx 也原生支持转发 CONNECT。
+// 优先用 WebSocket 升级：反向代理普遍支持 Upgrade，而 CONNECT 会被 nginx 拒绝。
+// 保留 CONNECT 分支，供直连 controller 端口的旧 agent 使用。
 func (s *proxyServer) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodConnect {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
 	if s.nodes == nil {
 		http.NotFound(w, r)
 		return
@@ -62,26 +59,53 @@ func (s *proxyServer) handleAgentTunnel(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	var conn net.Conn
+	switch {
+	case websocket.IsWebSocketUpgrade(r):
+		upgraded, err := tunnelUpgrader.Upgrade(w, r, nil)
+		if err != nil {
+			// Upgrade 失败时响应已经写出，这里不再追加内容。
+			return
+		}
+		conn = newWSConn(upgraded)
+	case r.Method == http.MethodConnect:
+		hijacked, err := hijackConnect(w)
+		if err != nil {
+			return
+		}
+		conn = hijacked
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+
+	s.serveTunnel(conn, nodeID, r.Header.Get("X-Node-Version"), requestIP(r))
+}
+
+// hijackConnect 完成旧版 CONNECT 握手，返回脱离 HTTP 生命周期的连接。
+func hijackConnect(w http.ResponseWriter) (net.Conn, error) {
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "连接不支持升级"})
-		return
+		return nil, errors.New("连接不支持接管")
 	}
 	conn, buffered, err := hijacker.Hijack()
 	if err != nil {
-		return
+		return nil, err
 	}
-
-	// 200 之后这条连接脱离 HTTP 生命周期，由 yamux 接管。
 	if _, err := buffered.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		_ = conn.Close()
-		return
+		return nil, err
 	}
 	if err := buffered.Flush(); err != nil {
 		_ = conn.Close()
-		return
+		return nil, err
 	}
+	return conn, nil
+}
 
+// serveTunnel 在已升级的连接上跑 yamux，阻塞到会话结束。
+func (s *proxyServer) serveTunnel(conn net.Conn, nodeID, version, publicIP string) {
 	session, err := yamux.Server(conn, tunnelConfig())
 	if err != nil {
 		_ = conn.Close()
@@ -94,7 +118,7 @@ func (s *proxyServer) handleAgentTunnel(w http.ResponseWriter, r *http.Request) 
 		_ = session.Close()
 		return
 	}
-	node.attachTunnel(session, r.Header.Get("X-Node-Version"), requestIP(r))
+	node.attachTunnel(session, version, publicIP)
 
 	// 阻塞到会话结束；期间 http.Server 不再管这条连接。
 	<-session.CloseChan()
