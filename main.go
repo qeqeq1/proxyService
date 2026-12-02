@@ -619,14 +619,14 @@ func (s *proxyServer) handleRequest(w http.ResponseWriter, r *http.Request) {
 	var session *proxySession
 	responseBytes := 0
 	defer func() {
+		account := ""
+		if session != nil {
+			_, _, account = session.meta()
+		}
 		if s.metrics != nil {
-			s.metrics.observe(outcome, host, targetPath, status, time.Since(started), flagged)
+			s.metrics.observe(outcome, account, host, targetPath, route.node, status, time.Since(started), flagged)
 		}
 		if s.recent != nil && route.attempted {
-			account := ""
-			if session != nil {
-				_, _, account = session.meta()
-			}
 			s.recent.add(requestRecord{
 				At:      started.Format("15:04:05"),
 				Account: account,

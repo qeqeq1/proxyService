@@ -8,9 +8,9 @@ import (
 
 func TestMetricsSnapshotAggregates(t *testing.T) {
 	metrics := newMetrics()
-	metrics.observe("ok", "bkjw.njust.edu.cn", "/njlgdx/xskb/xskb_list.do", 200, 120*time.Millisecond, false)
-	metrics.observe("upstream_timeout", "ids.njust.edu.cn", "/authserver/login", 0, 3*time.Second, false)
-	metrics.observe("upstream_blocked", "bkjw.njust.edu.cn", "/njlgdx/indexsso.jsp", 403, 80*time.Millisecond, true)
+	metrics.observe("ok", "", "bkjw.njust.edu.cn", "/njlgdx/xskb/xskb_list.do", "", 200, 120*time.Millisecond, false)
+	metrics.observe("upstream_timeout", "", "ids.njust.edu.cn", "/authserver/login", "", 0, 3*time.Second, false)
+	metrics.observe("upstream_blocked", "", "bkjw.njust.edu.cn", "/njlgdx/indexsso.jsp", "", 403, 80*time.Millisecond, true)
 
 	snapshot := metrics.snapshot("1h")
 	if snapshot.TotalReqs != 3 {
@@ -31,8 +31,8 @@ func TestMetricsSnapshotAggregates(t *testing.T) {
 	if snapshot.Suspected {
 		t.Fatal("a single frozen page must not be reported as repeated")
 	}
-	metrics.observe("upstream_blocked", "bkjw.njust.edu.cn", "/njlgdx/indexsso.jsp", 429, 50*time.Millisecond, true)
-	metrics.observe("upstream_blocked", "bkjw.njust.edu.cn", "/njlgdx/indexsso.jsp", 403, 50*time.Millisecond, true)
+	metrics.observe("upstream_blocked", "", "bkjw.njust.edu.cn", "/njlgdx/indexsso.jsp", "", 429, 50*time.Millisecond, true)
+	metrics.observe("upstream_blocked", "", "bkjw.njust.edu.cn", "/njlgdx/indexsso.jsp", "", 403, 50*time.Millisecond, true)
 	if !metrics.snapshot("1h").Suspected {
 		t.Fatal("three frozen pages within five minutes should be suspected")
 	}
@@ -45,7 +45,7 @@ func TestMetricsSnapshotAggregates(t *testing.T) {
 // 时间序列必须补齐到该跨度的点数，前端画图才不会错位。
 func TestMetricsSeriesIsContinuous(t *testing.T) {
 	metrics := newMetrics()
-	metrics.observe("ok", "bkjw.njust.edu.cn", "/njlgdx/xskb/xskb_list.do", 200, time.Second, false)
+	metrics.observe("ok", "", "bkjw.njust.edu.cn", "/njlgdx/xskb/xskb_list.do", "", 200, time.Second, false)
 	series := metrics.snapshot("1h").Series
 	if want := metricRanges["1h"].Points; len(series) != want {
 		t.Fatalf("series length = %d, want %d", len(series), want)

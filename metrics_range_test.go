@@ -8,7 +8,7 @@ import (
 // 每个跨度返回的点数固定，粒度随跨度变粗；最后一次请求必须落在最后一个点。
 func TestMetricsSnapshotRanges(t *testing.T) {
 	metrics := newMetrics()
-	metrics.observe("ok", "bkjw.njust.edu.cn", "/njlgdx/xskb/xskb_list.do", 200, 12*time.Millisecond, false)
+	metrics.observe("ok", "", "bkjw.njust.edu.cn", "/njlgdx/xskb/xskb_list.do", "", 200, 12*time.Millisecond, false)
 
 	cases := []struct {
 		key    string
@@ -52,7 +52,7 @@ func TestMetricsSnapshotUnknownRangeFallsBack(t *testing.T) {
 // 一次请求要同时进入三层桶，否则切换跨度后近端数据会缺口。
 func TestMetricsFeedsAllBuckets(t *testing.T) {
 	metrics := newMetrics()
-	metrics.observe("ok", "ids.njust.edu.cn", "/authserver/login", 200, 5*time.Millisecond, false)
+	metrics.observe("ok", "", "ids.njust.edu.cn", "/authserver/login", "", 200, 5*time.Millisecond, false)
 
 	metrics.mu.Lock()
 	defer metrics.mu.Unlock()

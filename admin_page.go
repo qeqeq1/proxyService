@@ -428,8 +428,8 @@ const adminPageHTML = `<!DOCTYPE html>
           <div class="card-body">
             <div class="table-responsive">
               <table class="table table-vcenter table-tight">
-                <thead><tr><th>时间</th><th>目标</th><th>路径</th><th>状态</th><th>类型</th></tr></thead>
-                <tbody id="events"><tr><td colspan="5" class="text-secondary">最近没有异常</td></tr></tbody>
+                <thead><tr><th>时间</th><th>学号</th><th>目标</th><th>路径</th><th>出口</th><th>状态</th><th>耗时</th><th>类型</th></tr></thead>
+                <tbody id="events"><tr><td colspan="8" class="text-secondary">最近没有异常</td></tr></tbody>
               </table>
             </div>
           </div>
@@ -1277,10 +1277,13 @@ function renderEvents(metrics) {
   document.getElementById("events").innerHTML = events.length
     ? events.slice(0, 50).map(function (e) {
         const label = (OUTCOME_LABELS[e.outcome] || e.outcome) + (e.flagged ? " · 需重登" : "");
-        return "<tr><td>" + esc(e.at) + "</td><td>" + esc(e.host) + '</td><td class="mono">' +
-          esc(e.path) + "</td><td>" + (e.status || "—") + "</td><td>" + esc(label) + "</td></tr>";
+        const node = e.node ? esc(e.node) : '<span class="text-secondary">本机</span>';
+        return "<tr><td>" + esc(e.at) + "</td><td>" + esc(e.account || "—") + "</td><td>" +
+          esc(e.host) + '</td><td class="mono">' + esc(e.path) + "</td><td>" + node +
+          "</td><td>" + (e.status || "—") + "</td><td>" + (e.millis || 0) + " ms</td><td>" +
+          esc(label) + "</td></tr>";
       }).join("")
-    : '<tr><td colspan="5" class="text-secondary">最近没有异常</td></tr>';
+    : '<tr><td colspan="8" class="text-secondary">最近没有异常</td></tr>';
 }
 
 function showCommand(id, command) {

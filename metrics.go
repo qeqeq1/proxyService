@@ -42,9 +42,13 @@ type metricBucket struct {
 // 不带响应正文，也不带账号，后台看到的是「哪个目标、哪条路径、为什么算异常」。
 type errorEvent struct {
 	At      string `json:"at"`
+	Account string `json:"account,omitempty"`
 	Host    string `json:"host"`
 	Path    string `json:"path"`
+	// Node 为空表示这次请求由 controller 本机出口发出。
+	Node    string `json:"node,omitempty"`
 	Status  int    `json:"status"`
+	Millis  int64  `json:"millis"`
 	Outcome string `json:"outcome"`
 	Flagged bool   `json:"flagged"`
 }
@@ -67,14 +71,14 @@ type metrics struct {
 	minuteBuckets []metricBucket
 	tenBuckets    []metricBucket
 	hourBuckets   []metricBucket
-	latencies  []int64
-	latencyPos int
-	outcomes   map[string]int64
-	targets    map[string]*targetMetric
-	flagged    int64
-	flaggedAt  time.Time
-	startedAt  time.Time
-	events     []errorEvent
+	latencies     []int64
+	latencyPos    int
+	outcomes      map[string]int64
+	targets       map[string]*targetMetric
+	flagged       int64
+	flaggedAt     time.Time
+	startedAt     time.Time
+	events        []errorEvent
 }
 
 func newMetrics() *metrics {
@@ -86,7 +90,7 @@ func newMetrics() *metrics {
 }
 
 // observe 记录一次代理请求。outcome 取值见 admin 页的分组，host 只保留主机名。
-func (m *metrics) observe(outcome string, host string, path string, status int, latency time.Duration, flagged bool) {
+func (m *metrics) observe(outcome, account, host, path, node string, status int, latency time.Duration, flagged bool) {
 	if m == nil {
 		return
 	}
@@ -131,9 +135,12 @@ func (m *metrics) observe(outcome string, host string, path string, status int, 
 	if (outcome != "ok" && outcome != "preflight") || flagged {
 		event := errorEvent{
 			At:      now.Format("15:04:05"),
+			Account: account,
 			Host:    host,
+			Node:    node,
 			Path:    trimPath(path),
 			Status:  status,
+			Millis:  elapsed,
 			Outcome: outcome,
 			Flagged: flagged,
 		}
@@ -230,7 +237,7 @@ func (m *metrics) addLatencyLocked(ms int64) {
 }
 
 type seriesPoint struct {
-	Minute   string `json:"minute"`
+	Minute string `json:"minute"`
 	// At 是 tooltip 用的完整时刻；轴标签受宽度限制，用侵入性更小的格式。
 	At       string `json:"at"`
 	Requests int    `json:"requests"`
@@ -258,18 +265,18 @@ type targetRow struct {
 }
 
 type metricsSnapshot struct {
-	Range      string         `json:"range"`
-	Series     []seriesPoint  `json:"series"`
-	Events     []errorEvent   `json:"events"`
-	Latency    latencyStats   `json:"latency"`
+	Range      string           `json:"range"`
+	Series     []seriesPoint    `json:"series"`
+	Events     []errorEvent     `json:"events"`
+	Latency    latencyStats     `json:"latency"`
 	Outcomes   map[string]int64 `json:"outcomes"`
-	Targets    []targetRow    `json:"targets"`
-	Flagged    int64          `json:"flagged"`
-	FlaggedAt  string         `json:"flaggedAt,omitempty"`
-	Suspected  bool           `json:"suspected"`
-	StartedAt  string         `json:"startedAt"`
-	TotalReqs  int64          `json:"totalRequests"`
-	TotalError int64          `json:"totalErrors"`
+	Targets    []targetRow      `json:"targets"`
+	Flagged    int64            `json:"flagged"`
+	FlaggedAt  string           `json:"flaggedAt,omitempty"`
+	Suspected  bool             `json:"suspected"`
+	StartedAt  string           `json:"startedAt"`
+	TotalReqs  int64            `json:"totalRequests"`
+	TotalError int64            `json:"totalErrors"`
 }
 
 // snapshot 生成后台要的完整视图：按请求跨度输出的时间序列（缺的桶补 0），
@@ -292,8 +299,8 @@ func (m *metrics) snapshot(rangeKey string) metricsSnapshot {
 		moment := start.Add(time.Duration(i) * window.Size)
 		bucket := byStart[moment.Unix()]
 		point := seriesPoint{
-			Minute:  moment.Format(window.Axis),
-			At:      moment.Format(window.Tooltip),
+			Minute: moment.Format(window.Axis),
+			At:     moment.Format(window.Tooltip),
 		}
 		if bucket.Requests > 0 {
 			point.Requests = bucket.Requests
