@@ -69,6 +69,16 @@ sudo bash deploy/update-release.sh --version v0.1.15 --mirror https://gh-proxy.c
 
 需要同时把限流参数写成 2400 / 512 / 20 / 50 / 100 / 200，加 `--apply-limits`。这一步需要 `secrets.env` 里的后台密码。
 
+## 升级出口节点
+
+节点上用 `update-agent.sh`，它按本机架构选包，同样校验 sha256 与签名，重启后用本机状态端点核对版本：
+
+```bash
+sudo bash deploy/update-agent.sh --version v0.1.17 --mirror https://gh-proxy.com
+```
+
+默认 unit 是 `njust-proxy`，二进制在 `/opt/njust-proxy/njust-proxy`，状态端点是 `127.0.0.1:8098`。agent 没开状态端点时，脚本改用 `systemctl is-active` 判断，不会误判成失败。旧版本留在同目录的 `.old`。
+
 ## 忘记后台密码
 
 ```bash
