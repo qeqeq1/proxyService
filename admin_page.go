@@ -20,9 +20,10 @@ const adminPageHTML = `<!DOCTYPE html>
   .chart-tip-time { color: #aeb9c9; margin-bottom: 2px; }
   .chart-tip .swatch { display: inline-block; width: 10px; height: 3px; border-radius: 2px;
     vertical-align: middle; margin-right: 5px; }
-  .ua-cell { max-width: 280px; }
-  .ua-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
-  .ua-text.expanded { white-space: normal; word-break: break-all; }
+  .ua-cell { max-width: 420px; }
+  /* 默认展开：UA 里的版本号在末尾，省略了就看不出来。收起是可选操作。 */
+  .ua-text { display: block; white-space: normal; word-break: break-all; cursor: pointer; line-height: 1.35; }
+  .ua-text.collapsed { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
   .table-tight td, .table-tight th { padding: .45rem .5rem; }
   .token-box { display: none; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -177,8 +178,15 @@ const adminPageHTML = `<!DOCTYPE html>
             </div>
           </div>
           <div class="card-body">
-            <input id="sessionFilter" class="form-control form-control-sm mb-2"
-                   placeholder="按学号、IP、会话或 UA 过滤" oninput="sessionPage=0;renderSessions()">
+            <div class="d-flex gap-2 mb-2">
+              <input id="sessionFilter" class="form-control form-control-sm"
+                     placeholder="按学号、IP、会话或 UA 过滤" oninput="sessionPage=0;renderSessions()">
+              <div class="btn-group btn-group-sm flex-shrink-0" id="kindTabs">
+                <button class="btn btn-outline-secondary active" data-kind="all">全部</button>
+                <button class="btn btn-outline-secondary" data-kind="app">App</button>
+                <button class="btn btn-outline-secondary" data-kind="web">浏览器</button>
+              </div>
+            </div>
             <div class="table-responsive">
               <table class="table table-vcenter table-tight">
                 <thead><tr><th>学号 / 会话</th><th>来源 IP</th><th>UA</th><th>空闲</th><th>Cookie</th>
@@ -607,16 +615,36 @@ async function loadInner() {
     "更新于 " + new Date().toLocaleTimeString() + " · 运行 " + status.uptime;
 }
 
+// 收起的会话记录在 Set 里，刷新重绘后保持原状。
+const collapsedSessions = new Set();
+let sessionKind = "all";
+
+function matchSessionKind(ua) {
+  const isApp = /LiKeCheng\//i.test(ua || "");
+  if (sessionKind === "app") return isApp;
+  if (sessionKind === "web") return !isApp;
+  return true;
+}
+
+function toggleUA(id) {
+  if (collapsedSessions.has(id)) {
+    collapsedSessions.delete(id);
+  } else {
+    collapsedSessions.add(id);
+  }
+  renderSessions();
+}
+
 function renderSessions() {
   const tbody = document.getElementById("rows");
   const pager = document.getElementById("pager");
   const keyword = (document.getElementById("sessionFilter").value || "").trim().toLowerCase();
-  const visible = keyword
-    ? sessionRows.filter(function (r) {
-        return [r.account, r.remoteIp, r.id, r.userAgent]
-          .some(function (field) { return String(field || "").toLowerCase().indexOf(keyword) >= 0; });
-      })
-    : sessionRows;
+  const visible = sessionRows.filter(function (r) {
+    if (!matchSessionKind(r.userAgent)) return false;
+    if (!keyword) return true;
+    return [r.account, r.remoteIp, r.id, r.userAgent]
+      .some(function (field) { return String(field || "").toLowerCase().indexOf(keyword) >= 0; });
+  });
   const total = visible.length;
   const pages = Math.max(1, Math.ceil(total / SESSION_PAGE_SIZE));
   if (sessionPage > pages - 1) sessionPage = pages - 1;
@@ -639,8 +667,8 @@ function renderSessions() {
     const action = r.dormant ? "清除" : "踢出";
     return "<tr><td>" + account + ' <span class="mono text-secondary">' + esc(r.id) + "</span></td>" +
       "<td>" + esc(r.remoteIp || "—") + "</td>" +
-      '<td class="ua-cell"><span class="ua-text" title="' + esc(r.userAgent || "") +
-      '" onclick="this.classList.toggle(\'expanded\')">' + esc(r.userAgent || "—") + "</span></td>" +
+      '<td class="ua-cell"><span class="ua-text' + (collapsedSessions.has(r.id) ? " collapsed" : "") + '" title="' + esc(r.userAgent || "") +
+      '" onclick="toggleUA(\'' + r.id + '\')">' + esc(r.userAgent || "—") + "</span></td>" +
       "<td>" + fmt(r.idleSeconds) + "</td><td>" + r.cookies + "</td><td>" + login +
       "</td><td>" + esc(r.expiresIn || "会话级") + "</td><td>" + r.requests + "</td>" +
       '<td><button class="btn btn-sm btn-outline-danger" onclick="kick(\'' + esc(r.id) + "')\">" + action + "</button></td></tr>";
@@ -1128,6 +1156,17 @@ document.querySelectorAll("#rangeTabs [data-range]").forEach(function (button) {
       item.classList.toggle("active", item === button);
     });
     load();
+  });
+});
+
+document.querySelectorAll("#kindTabs [data-kind]").forEach(function (button) {
+  button.addEventListener("click", function () {
+    sessionKind = button.getAttribute("data-kind");
+    document.querySelectorAll("#kindTabs [data-kind]").forEach(function (item) {
+      item.classList.toggle("active", item === button);
+    });
+    sessionPage = 0;
+    renderSessions();
   });
 });
 
