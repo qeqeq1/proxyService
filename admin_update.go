@@ -129,6 +129,10 @@ func (s *proxyServer) handleAdminUpdateApply(w http.ResponseWriter, r *http.Requ
 	if result.Target == "controller" {
 		go func() {
 			time.Sleep(800 * time.Millisecond)
+			// os.Exit 不会触发 defer，也不会走 signal 的优雅退出路径。
+			// 先把内存里的脏会话写进库再做 WAL 检查点，否则最多 20 秒的
+			// cookie 变更会丢，用户回来时发现要重新登录。
+			s.shutdown()
 			os.Exit(0)
 		}()
 	}
