@@ -31,8 +31,11 @@
 | `--store-plaintext` | `PROXY_STORE_PLAINTEXT=1` | 允许不加密落盘，仅调试用 |
 | `--max-sessions` | `PROXY_MAX_SESSIONS` | 内存会话上限，默认 5000，超限淘汰最久未用 |
 | `--max-store-entries` | `PROXY_MAX_STORE_ENTRIES` | 凭据库条目上限，默认 20000 |
-| `--rate-limit` | `PROXY_RATE_LIMIT_PER_MINUTE` | 每会话每分钟请求数，默认 120；0 关闭 |
-| `--max-in-flight` | `PROXY_MAX_IN_FLIGHT` | 全局并发上游请求上限，默认 64；0 关闭 |
+| `--rate-limit` | `PROXY_RATE_LIMIT_PER_MINUTE` | 每会话每分钟请求数，默认 2400（40 次/秒）；0 关闭 |
+| `--max-in-flight` | `PROXY_MAX_IN_FLIGHT` | 全局并发上游请求上限，默认 512；0 关闭 |
+| `--account-rate-limit` / `--account-burst` | `PROXY_ACCOUNT_RATE_LIMIT` / `PROXY_ACCOUNT_BURST` | 每学号每秒请求数与突发容量，默认 20 / 50；超出排队，0 关闭 |
+| `--node-rate-limit` / `--node-burst` | `PROXY_NODE_RATE_LIMIT` / `PROXY_NODE_BURST` | 每出口节点每秒合计请求数与突发容量，默认 100 / 200；超出排队，0 关闭 |
+| `--queue-max-wait` | `PROXY_QUEUE_MAX_WAIT` | 学号与节点限流的排队上限，默认 `20s` |
 | `--admin-user` / `--admin-password` | `PROXY_ADMIN_USER` / `PROXY_ADMIN_PASSWORD` | 后台 Basic Auth；未配置时只允许回环访问 |
 | `--trust-proxy-headers` | `PROXY_TRUST_PROXY_HEADERS=1` | 信任 `X-Forwarded-For` / `X-Real-IP`；仅当前面有自己的反代时开启 |
 

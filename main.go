@@ -257,13 +257,18 @@ func main() {
 	maxSessions := flag.Int("max-sessions", intEnv("PROXY_MAX_SESSIONS", defaultMaxSessions), "maximum in-memory sessions (LRU eviction)")
 	maxStoreEntries := flag.Int("max-store-entries", intEnv("PROXY_MAX_STORE_ENTRIES", defaultMaxStoreEntries), "maximum persisted credential entries")
 	// 会话限流只防"单个浏览器瞬间刷爆"，不是防同一个人：换浏览器就是新会话，
-	// 按学号限流才是真正按用户算的。默认给到 10 次/秒，正常操作碰不到。
-	rateLimit := flag.Int("rate-limit", intEnv("PROXY_RATE_LIMIT_PER_MINUTE", 600), "per-session requests per minute; 0 disables")
-	maxInFlight := flag.Int("max-in-flight", intEnv("PROXY_MAX_IN_FLIGHT", 128), "global concurrent upstream requests; 0 disables")
-	accountRate := flag.Int("account-rate-limit", intEnv("PROXY_ACCOUNT_RATE_LIMIT", 5), "per-student requests per second; extra requests queue instead of failing; 0 disables")
-	accountBurst := flag.Int("account-burst", intEnv("PROXY_ACCOUNT_BURST", 10), "per-student burst capacity")
-	nodeRate := flag.Int("node-rate-limit", intEnv("PROXY_NODE_RATE_LIMIT", 5), "per-agent requests per second; extra requests queue instead of failing; 0 disables")
-	nodeBurst := flag.Int("node-burst", intEnv("PROXY_NODE_BURST", 10), "per-agent burst capacity")
+	// 按学号限流才是真正按用户算的。默认给到 40 次/秒，正常操作碰不到。
+	//
+	// 默认值按「300 个用户同时开 App」估：每人一次冷启动会并发几十个请求，
+	// 上游平均 1.2 秒，所以并发槽给到 512（约 420 请求/秒）。
+	// 节点限流是单台出口的合计速率，不是每用户：5 次/秒只够十几个人用，
+	// 默认给到 100 次/秒；弱设备按节点单独下调。
+	rateLimit := flag.Int("rate-limit", intEnv("PROXY_RATE_LIMIT_PER_MINUTE", 2400), "per-session requests per minute; 0 disables")
+	maxInFlight := flag.Int("max-in-flight", intEnv("PROXY_MAX_IN_FLIGHT", 512), "global concurrent upstream requests; 0 disables")
+	accountRate := flag.Int("account-rate-limit", intEnv("PROXY_ACCOUNT_RATE_LIMIT", 20), "per-student requests per second; extra requests queue instead of failing; 0 disables")
+	accountBurst := flag.Int("account-burst", intEnv("PROXY_ACCOUNT_BURST", 50), "per-student burst capacity")
+	nodeRate := flag.Int("node-rate-limit", intEnv("PROXY_NODE_RATE_LIMIT", 100), "per-agent requests per second; extra requests queue instead of failing; 0 disables")
+	nodeBurst := flag.Int("node-burst", intEnv("PROXY_NODE_BURST", 200), "per-agent burst capacity")
 	queueMaxWait := durationEnv("PROXY_QUEUE_MAX_WAIT", 20*time.Second)
 	adminUser := flag.String("admin-user", os.Getenv("PROXY_ADMIN_USER"), "admin panel username")
 	adminPass := flag.String("admin-password", os.Getenv("PROXY_ADMIN_PASSWORD"), "admin panel password")
