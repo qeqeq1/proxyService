@@ -13,6 +13,7 @@ const adminPageHTML = `<!DOCTYPE html>
   .metric { font-size: 26px; font-weight: 600; line-height: 1.2; }
   .metric.warn { color: #d63939; }
   .metric-sub { font-size: 12px; color: #6c7a91; }
+  .node-num { width: 72px; padding: 2px 6px; }
   .chart-wrap { position: relative; }
   .chart-tip { position: absolute; display: none; z-index: 20; pointer-events: none;
     background: rgba(28, 36, 50, 0.94); color: #fff; border-radius: 6px; padding: 6px 9px;
@@ -161,8 +162,10 @@ const adminPageHTML = `<!DOCTYPE html>
             <div class="table-responsive">
               <table class="table table-vcenter table-tight">
                 <thead><tr><th>节点</th><th>名称</th><th>状态</th><th>出口 IP</th><th>版本</th>
+                  <th title="容量权重：越大分到的并发越多">权重</th>
+                  <th title="并发上限：0 表示只受权重约束">上限</th>
                   <th>任务</th><th>异常</th><th>冻结</th><th>在途</th><th class="w-1"></th></tr></thead>
-                <tbody id="nodes"><tr><td colspan="10" class="text-secondary">还没有添加节点</td></tr></tbody>
+                <tbody id="nodes"><tr><td colspan="12" class="text-secondary">还没有添加节点</td></tr></tbody>
               </table>
             </div>
           </div>
@@ -715,6 +718,8 @@ function renderSystem(data) {
 }
 
 let lastUpdateInfo = {};
+// 更新进行中：后台每 5 秒刷新一次，不能让它把进度提示覆盖掉。
+let updateInProgress = false;
 
 function renderUpdate(data) {
   data = data || {};
@@ -736,11 +741,14 @@ function renderUpdate(data) {
   const controllerBtn = document.getElementById("updateControllerBtn");
   // 没有清单说明产物没签名，装了也验不过，直接禁止点击。
   const installable = data.hasUpdate && data.manifest;
-  agentBtn.disabled = !installable;
-  controllerBtn.disabled = !installable;
+  agentBtn.disabled = updateInProgress || !installable;
+  controllerBtn.disabled = updateInProgress || !installable;
 
   let hint = "";
-  if (data.error) {
+  if (updateInProgress) {
+    // 正在下载或校验，保留进度文本，不要改。
+    hint = null;
+  } else if (data.error) {
     hint = data.error;
   } else if (data.hasUpdate) {
     hint = "有新版本 " + data.latest + "，可以更新 agent 包或 controller。";
@@ -749,7 +757,9 @@ function renderUpdate(data) {
   } else {
     hint = "尚未检查，点击右上角「检查更新」。";
   }
-  document.getElementById("updateHint").textContent = hint;
+  if (hint !== null) {
+    document.getElementById("updateHint").textContent = hint;
+  }
 }
 
 async function checkUpdate() {
@@ -773,22 +783,49 @@ async function applyUpdate(target) {
   }
 
   const hint = document.getElementById("updateHint");
-  hint.textContent = "正在下载并校验…";
-  const response = await fetch("/__admin__/api/update/apply", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ target: target, expected: info.latest || "" })
-  });
-  const result = await response.json();
-  if (!response.ok) {
-    hint.textContent = result.error || "更新失败";
-    return;
+  const started = Date.now();
+  updateInProgress = true;
+  document.getElementById("updateAgentBtn").disabled = true;
+  document.getElementById("updateControllerBtn").disabled = true;
+  hint.textContent = "正在下载并校验…（超过 3 分钟视为超时）";
+
+  const abort = new AbortController();
+  const timer = setTimeout(function () { abort.abort(); }, 180000);
+  try {
+    const response = await fetch("/__admin__/api/update/apply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target: target, expected: info.latest || "" }),
+      signal: abort.signal
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      hint.textContent = result.error || "更新失败";
+      // 常见原因是服务器连不上 github.com，把判断直接写出来。
+      if ((result.error || "").match(/timeout|handshake|deadline|connection/i)) {
+        hint.textContent += "。服务器可能无法访问 GitHub，在下面填写「更新下载前缀」后重试。";
+      }
+      return;
+    }
+    hint.textContent = result.message || "已更新";
+    if (target === "controller") {
+      hint.textContent += "，页面稍后会自动断开。";
+    }
+  } catch (error) {
+    if (error && error.name === "AbortError") {
+      hint.textContent = "更新超时（3 分钟）。检查服务器能否访问 GitHub，或填写下载前缀。";
+    } else {
+      hint.textContent = "更新失败：" + (error && error.message ? error.message : error);
+    }
+  } finally {
+    clearTimeout(timer);
+    updateInProgress = false;
+    const elapsed = Math.round((Date.now() - started) / 1000);
+    if (elapsed >= 1 && hint.textContent.indexOf("已更新") < 0 && hint.textContent.indexOf("失败") < 0) {
+      hint.textContent += "（耗时 " + elapsed + " 秒）";
+    }
+    load();
   }
-  hint.textContent = result.message || "已更新";
-  if (target === "controller") {
-    hint.textContent += "，页面稍后会自动断开。";
-  }
-  load();
 }
 
 function renderSettings(data) {
@@ -975,7 +1012,31 @@ function renderAllowlist(data) {
     : '<tr><td colspan="4" class="text-secondary">没有白名单条目</td></tr>';
 }
 
+function hostCell(n) {
+  const host = n.host || {};
+  const lines = ['<div class="mono">' + esc(n.publicIp || "—") + "</div>"];
+  if (host.hostname || host.load1 !== undefined) {
+    const parts = [];
+    if (host.hostname) parts.push(esc(host.hostname));
+    if (host.load1) parts.push("负载 " + Number(host.load1).toFixed(2));
+    if (host.memPercent) parts.push("内存 " + Math.round(host.memPercent) + "%");
+    if (host.diskPercent) parts.push("磁盘 " + Math.round(host.diskPercent) + "%");
+    lines.push('<div class="text-secondary small">' + parts.join(" ") + "</div>");
+  }
+  if (host.tailscale) {
+    lines.push('<div class="text-secondary small">ts ' + esc(host.tailscale) + "</div>");
+  }
+  const all = [].concat(host.ipv4 || [], host.ipv6 || []).join(" ");
+  const title = (host.os ? host.os + "/" + (host.arch || "") + " " : "") + all;
+  return '<div title="' + esc(title) + '">' + lines.join("") + "</div>";
+}
+
 function renderNodes(rows, controllerVersion) {
+  // 正在编辑权重或上限时不重绘，否则 5 秒一次的刷新会把输入冲掉。
+  const active = document.activeElement;
+  if (active && active.closest && active.closest("#nodes")) {
+    return;
+  }
   document.getElementById("nodes").innerHTML = rows.length
     ? rows.map(function (n) {
         let state;
@@ -991,17 +1052,22 @@ function renderNodes(rows, controllerVersion) {
           ? '<button class="btn btn-sm btn-outline-warning" onclick="nodeAction(\'disable\',\'' + esc(n.id) + "')\">禁用</button>"
           : '<button class="btn btn-sm btn-outline-success" onclick="nodeAction(\'enable\',\'' + esc(n.id) + "')\">启用</button>";
 
+        const weight = '<input class="form-control form-control-sm node-num" type="number" min="1" max="1000" id="w-' + esc(n.id) + '" value="' + (n.weight || 100) + '">';
+        const cap = '<input class="form-control form-control-sm node-num" type="number" min="0" max="4096" id="m-' + esc(n.id) + '" value="' + (n.maxTasks || 0) + '">';
+
         return "<tr><td class=\"mono\">" + esc(n.id) + "</td><td>" + esc(n.name || "—") + "</td><td>" +
-          state + "</td><td>" + esc(n.publicIp || "—") + "</td><td>" + version + "</td><td>" +
+          state + "</td><td>" + hostCell(n) + "</td><td>" + version + "</td><td>" +
+          weight + "</td><td>" + cap + "</td><td>" +
           (n.tasks || 0) + "</td><td>" + (n.errors || 0) + "</td><td>" +
           (n.freezes ? '<span class="badge bg-red-lt">' + n.freezes + "</span>" : "0") +
           "</td><td>" + (n.inflight || 0) + "</td><td>" + toggle +
+          ' <button class="btn btn-sm btn-outline-primary" onclick="saveNodeLimits(\'' + esc(n.id) + "')\">保存参数</button>" +
           ' <button class="btn btn-sm btn-outline-secondary" onclick="nodeAction(\'rotate\',\'' +
           esc(n.id) + "')\">重置令牌</button>" +
           ' <button class="btn btn-sm btn-outline-danger" onclick="nodeAction(\'delete\',\'' +
           esc(n.id) + "')\">删除</button></td></tr>";
       }).join("")
-    : '<tr><td colspan="10" class="text-secondary">还没有添加节点</td></tr>';
+    : '<tr><td colspan="12" class="text-secondary">还没有添加节点</td></tr>';
 }
 
 function renderTargets(metrics) {
@@ -1070,6 +1136,24 @@ async function nodeAction(action, id) {
   }
   document.getElementById("nodeHint").textContent = "已执行：" + action;
   if (result.command) showCommand(result.id || id, result.command);
+  load();
+}
+
+async function saveNodeLimits(id) {
+  const weight = Number((document.getElementById("w-" + id) || {}).value || 100);
+  const maxTasks = Number((document.getElementById("m-" + id) || {}).value || 0);
+  const response = await fetch("/__admin__/api/nodes/action", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "update", id: id, weight: weight, maxTasks: maxTasks })
+  });
+  const result = await response.json();
+  const hint = document.getElementById("nodeHint");
+  if (!response.ok) {
+    hint.textContent = result.error || "保存失败";
+    return;
+  }
+  hint.textContent = "已保存 " + id + " 的权重与上限";
   load();
 }
 

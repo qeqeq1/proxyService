@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"io"
 	"net"
 	"net/http"
@@ -184,16 +185,34 @@ func (s *proxyServer) dialViaNode(ctx context.Context, node *agentNode, addr str
 
 	node.mu.Lock()
 	node.Tasks++
+	node.Inflight++
 	node.LastSeen = time.Now()
 	node.mu.Unlock()
 
-	return &tunnelConn{Conn: stream, reader: reader}, nil
+	return &tunnelConn{Conn: stream, reader: reader, node: node}, nil
 }
 
 // tunnelConn 包装 yamux 流：握手时用 bufio 读过一行，剩余缓冲要接着用。
 type tunnelConn struct {
 	net.Conn
 	reader *bufio.Reader
+	node   *agentNode
+	once   sync.Once
+}
+
+// Close 在关闭时把并发计数减回去。连接可能被多处置关闭，
+// 用 sync.Once 保证只减一次，否则计数会漂移成负数。
+func (c *tunnelConn) Close() error {
+	c.once.Do(func() {
+		if c.node != nil {
+			c.node.mu.Lock()
+			if c.node.Inflight > 0 {
+				c.node.Inflight--
+			}
+			c.node.mu.Unlock()
+		}
+	})
+	return c.Conn.Close()
 }
 
 func (c *tunnelConn) Read(buffer []byte) (int, error) {
@@ -265,4 +284,21 @@ func (s *proxyServer) freezeNodeForSession(sessionID string) {
 	if node := s.nodes.Pick(sessionID); node != nil {
 		s.nodes.Freeze(node.ID, "")
 	}
+}
+
+// applyNodeLimits 把后台设置的权重与并发上限同步到运行时节点。
+//
+// 节点上线时调用一次；后台改过参数后也会调用，让新值立即生效。
+func (s *proxyServer) applyNodeLimits(node *agentNode) {
+	if s == nil || s.nodeDir == nil || node == nil {
+		return
+	}
+	record := s.nodeDir.Get(node.ID)
+	if record == nil {
+		return
+	}
+	node.mu.Lock()
+	node.Weight = record.Weight
+	node.MaxTasks = record.MaxTasks
+	node.mu.Unlock()
 }

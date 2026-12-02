@@ -20,6 +20,11 @@ type adminNode struct {
 	PublicIP  string `json:"publicIp,omitempty"`
 	Version   string `json:"version,omitempty"`
 	RateLimit int    `json:"rateLimit,omitempty"`
+	// Weight 是容量权重，MaxTasks 是并发上限，都由后台人工指定。
+	Weight   int `json:"weight,omitempty"`
+	MaxTasks int `json:"maxTasks,omitempty"`
+	// Host 是 agent 上报的资源信息。
+	Host *hostInfo `json:"host,omitempty"`
 	Freezes   int64  `json:"freezes"`
 	Tasks     int64  `json:"tasks"`
 	Errors    int64  `json:"errors"`
@@ -64,6 +69,8 @@ func (s *proxyServer) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
 			row.Note = record.Note
 			row.Enabled = record.Enabled
 			row.RateLimit = record.RateLimit
+			row.Weight = record.Weight
+			row.MaxTasks = record.MaxTasks
 		}
 	}
 
@@ -97,6 +104,8 @@ func (s *proxyServer) handleAdminNodeAction(w http.ResponseWriter, r *http.Reque
 		Note      string `json:"note"`
 		Enabled   *bool  `json:"enabled"`
 		RateLimit *int   `json:"rateLimit"`
+		Weight    *int   `json:"weight"`
+		MaxTasks  *int   `json:"maxTasks"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&request); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求体不是合法 JSON"})
@@ -146,6 +155,8 @@ func (s *proxyServer) handleAdminNodeAction(w http.ResponseWriter, r *http.Reque
 			Note:      &request.Note,
 			Enabled:   request.Enabled,
 			RateLimit: request.RateLimit,
+			Weight:    request.Weight,
+			MaxTasks:  request.MaxTasks,
 		}
 		if request.Action == "enable" {
 			enabled := true
@@ -160,6 +171,11 @@ func (s *proxyServer) handleAdminNodeAction(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		// 禁用立刻生效：在线节点当场摘掉，不等下一次心跳。
+		if s.nodes != nil {
+			if node := s.nodes.get(request.ID); node != nil {
+				s.applyNodeLimits(node)
+			}
+		}
 		if request.Enabled != nil && !*request.Enabled && s.nodes != nil {
 			s.nodes.Remove(request.ID)
 		}

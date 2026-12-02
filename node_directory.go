@@ -25,7 +25,12 @@ type nodeRecord struct {
 	Pool      string `json:"pool,omitempty"`
 	Enabled   bool   `json:"enabled"`
 	// RateLimit 是每秒请求上限；0 表示沿用全局 --node-rate-limit。
-	RateLimit int    `json:"rateLimit,omitempty"`
+	RateLimit int `json:"rateLimit,omitempty"`
+	// Weight 是容量权重：值越大分到的并发越多。低配设备设小，高配设大。
+	// 默认 100，即「标准配置」。
+	Weight int `json:"weight,omitempty"`
+	// MaxTasks 是该节点的并发上限；0 表示只受权重约束，不设硬上限。
+	MaxTasks int `json:"maxTasks,omitempty"`
 	Note      string `json:"note,omitempty"`
 	CreatedAt string `json:"createdAt"`
 	UpdatedAt string `json:"updatedAt,omitempty"`
@@ -127,6 +132,8 @@ type nodeUpdate struct {
 	Pool      *string `json:"pool"`
 	Enabled   *bool   `json:"enabled"`
 	RateLimit *int    `json:"rateLimit"`
+	Weight    *int    `json:"weight"`
+	MaxTasks  *int    `json:"maxTasks"`
 	Note      *string `json:"note"`
 }
 
@@ -151,6 +158,18 @@ func (d *nodeDirectory) Update(id string, update nodeUpdate) error {
 			return errors.New("每秒上限应在 0 到 1000 之间")
 		}
 		record.RateLimit = *update.RateLimit
+	}
+	if update.Weight != nil {
+		if *update.Weight < 1 || *update.Weight > 1000 {
+			return errors.New("权重应在 1 到 1000 之间")
+		}
+		record.Weight = *update.Weight
+	}
+	if update.MaxTasks != nil {
+		if *update.MaxTasks < 0 || *update.MaxTasks > 4096 {
+			return errors.New("并发上限应在 0 到 4096 之间，0 表示不限")
+		}
+		record.MaxTasks = *update.MaxTasks
 	}
 	if update.Note != nil {
 		record.Note = strings.TrimSpace(*update.Note)

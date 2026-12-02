@@ -78,6 +78,11 @@ type agentNode struct {
 	Tasks      int64
 	Errors     int64
 	Inflight   int
+	// Weight 与 MaxTasks 由后台人工指定：低配设备设小权重、低上限。
+	Weight   int
+	MaxTasks int
+	// Host 是 agent 最近一次上报的资源状况。
+	Host *hostInfo
 
 	queue   chan *agentTask
 	mu      sync.Mutex
@@ -299,19 +304,23 @@ func (r *nodeRegistry) Pick(sessionID string) *agentNode {
 
 	if stickyID != "" {
 		for _, node := range nodes {
-			if node.ID == stickyID && node.pickable(now) {
+			if node.ID == stickyID && node.pickable(now) && node.hasCapacity() {
 				return node
 			}
 		}
 	}
 
+	// 按「当前并发 / 权重」选最小：权重高的节点在同样并发下得分更低，先被选中，
+	// 长期看承载的并发与权重成正比。超过 MaxTasks 的节点直接跳过。
 	var best *agentNode
+	bestScore := 0.0
 	for _, node := range nodes {
-		if !node.pickable(now) {
+		if !node.pickable(now) || !node.hasCapacity() {
 			continue
 		}
-		if best == nil || len(node.queue) < len(best.queue) {
-			best = node
+		score := float64(node.inflightCount()) / float64(node.weightValue())
+		if best == nil || score < bestScore {
+			best, bestScore = node, score
 		}
 	}
 	if best != nil {
@@ -451,7 +460,10 @@ type nodeInfo struct {
 	Errors     int64  `json:"errors"`
 	Inflight   int    `json:"inflight"`
 	// Tunnel 表示该节点是否已建立多路复用隧道；没有隧道的节点不会被派发。
-	Tunnel     bool   `json:"tunnel"`
+	Tunnel   bool `json:"tunnel"`
+	Weight   int       `json:"weight"`
+	MaxTasks int       `json:"maxTasks"`
+	Host     *hostInfo `json:"host,omitempty"`
 	LastSeen   string `json:"lastSeen"`
 	DrainUntil string `json:"drainUntil,omitempty"`
 }
@@ -479,6 +491,9 @@ func (r *nodeRegistry) Snapshot() []nodeInfo {
 			Errors:     node.Errors,
 			Inflight:   node.Inflight,
 			Tunnel:     node.tunnel != nil && !node.tunnel.IsClosed(),
+			Weight:     node.Weight,
+			MaxTasks:   node.MaxTasks,
+			Host:       node.Host,
 			LastSeen:   node.LastSeen.Format("15:04:05"),
 			DrainUntil: drainLabel(node, state, now),
 		})
@@ -671,4 +686,27 @@ func randomID() string {
 		return fmt.Sprintf("%d", time.Now().UnixNano())
 	}
 	return hex.EncodeToString(buffer)
+}
+
+// weightValue 返回有效权重，未设置时按 100 处理。
+func (n *agentNode) weightValue() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.Weight <= 0 {
+		return 100
+	}
+	return n.Weight
+}
+
+func (n *agentNode) inflightCount() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.Inflight
+}
+
+// hasCapacity 判断是否还能接新任务：MaxTasks 为 0 表示不限。
+func (n *agentNode) hasCapacity() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.MaxTasks <= 0 || n.Inflight < n.MaxTasks
 }

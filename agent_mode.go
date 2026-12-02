@@ -45,6 +45,8 @@ type agentPollRequest struct {
 	NodeID  string `json:"nodeId"`
 	Token   string `json:"token"`
 	Version string `json:"version,omitempty"`
+	// Host 是 agent 自身的资源状况，controller 存下来供后台展示与人工调权重。
+	Host *hostInfo `json:"host,omitempty"`
 }
 
 // agentUpdate 是 controller 下发的升级指令。
@@ -179,6 +181,14 @@ func (s *proxyServer) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
 		return
+	}
+	// 每次心跳都同步一次后台设置的权重与并发上限，改完立即生效。
+	s.applyNodeLimits(node)
+	if request.Host != nil {
+		request.Host.UpdatedAt = time.Now().Format("15:04:05")
+		node.mu.Lock()
+		node.Host = request.Host
+		node.mu.Unlock()
 	}
 
 	// 版本不一致就下发升级指令。没有配置目标版本时什么都不做。
@@ -341,6 +351,7 @@ func pollTask(ctx context.Context, client *http.Client, cfg agentConfig) (*agent
 		NodeID:  cfg.NodeID,
 		Token:   cfg.Token,
 		Version: cfg.Version,
+		Host:    collectHostInfo(),
 	})
 	if err != nil {
 		return nil, err

@@ -185,3 +185,50 @@ func TestPickFallsBackWhenAllDraining(t *testing.T) {
 		t.Fatal("all-draining should still return a fallback node")
 	}
 }
+
+// 权重高的节点在同样并发下应当优先被选中。
+func TestPickPrefersHigherWeight(t *testing.T) {
+	registry := newNodeRegistry()
+	low, err := registry.Register("low", "token", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	high, err := registry.Register("high", "token", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	low.mu.Lock()
+	low.Weight, low.Inflight = 10, 1
+	low.mu.Unlock()
+	high.mu.Lock()
+	high.Weight, high.Inflight = 100, 0
+	high.mu.Unlock()
+
+	// 低权重节点 1 并发即得 0.1 分，高权重 0 并发得 0 分，应选后者。
+	if picked := registry.Pick("s1"); picked == nil || picked.ID != "high" {
+		t.Fatalf("picked = %v, want high", picked)
+	}
+}
+
+// 达到并发上限的节点不能再接任务。
+func TestPickSkipsNodeAtCapacity(t *testing.T) {
+	registry := newNodeRegistry()
+	busy, err := registry.Register("busy", "token", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spare, err := registry.Register("spare", "token", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy.mu.Lock()
+	busy.Weight, busy.MaxTasks, busy.Inflight = 1000, 1, 1
+	busy.mu.Unlock()
+	spare.mu.Lock()
+	spare.Weight, spare.Inflight = 1, 0
+	spare.mu.Unlock()
+
+	if picked := registry.Pick("s2"); picked == nil || picked.ID != "spare" {
+		t.Fatalf("picked = %v, want spare", picked)
+	}
+}
