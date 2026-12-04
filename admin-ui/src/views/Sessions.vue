@@ -22,7 +22,8 @@ async function load() {
   }
 }
 
-usePolling(load, 5000)
+// 会话列表数据量随人数增长，刷新间隔比别的页面长一些。
+usePolling(load, 10000)
 
 const page = ref(1)
 const pageSize = ref(50)
