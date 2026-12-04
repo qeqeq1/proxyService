@@ -9,6 +9,8 @@ const tab = ref('requests')
 const requests = ref([])
 const events = ref([])
 const freezes = ref([])
+const history = ref([])
+const historyLoading = ref(false)
 const error = ref('')
 const route = useRoute()
 const drawer = ref({ visible: false, row: null, kind: 'requests' })
@@ -108,6 +110,28 @@ async function load() {
 
 usePolling(load, 5000)
 
+// 历史日志：走落盘的请求表，覆盖最近 7 天。
+async function loadHistory() {
+  historyLoading.value = true
+  try {
+    const result = await api.searchRequests({
+      q: keyword.value.trim(),
+      node: nodeFilter.value,
+      status: statusFilter.value,
+      limit: 200
+    })
+    history.value = result.records || []
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+watch(tab, (value) => {
+  if (value === 'history') loadHistory()
+})
+
 async function clearFreezes() {
   try {
     await ElMessageBox.confirm('清空全部冻结记录？原文会一并删除，无法恢复。', '清空', { type: 'warning' })
@@ -158,6 +182,43 @@ async function clearFreezes() {
             <el-table-column prop="host" label="目标" min-width="170" show-overflow-tooltip />
             <el-table-column prop="path" label="路径" min-width="220" show-overflow-tooltip>
               <template #default="{ row }"><span class="mono">{{ row.path || '/' }}</span></template>
+            </el-table-column>
+            <el-table-column label="出口" width="110">
+              <template #default="{ row }">
+                <span v-if="row.node">{{ row.node }}</span>
+                <span v-else class="muted">本机</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="70">
+              <template #default="{ row }">{{ row.status || '—' }}</template>
+            </el-table-column>
+            <el-table-column label="耗时" width="90">
+              <template #default="{ row }">{{ row.millis || 0 }} ms</template>
+            </el-table-column>
+            <el-table-column label="详情" min-width="200" show-overflow-tooltip>
+              <template #default="{ row }"><span class="mono muted">{{ row.error || '—' }}</span></template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane :label="`历史日志 ${history.length}`" name="history">
+          <div class="toolbar">
+            <span class="muted">按上方条件查询落盘记录，保留最近 7 天</span>
+            <span style="flex: 1" />
+            <el-button size="small" :loading="historyLoading" @click="loadHistory">查询</el-button>
+          </div>
+          <el-table v-loading="historyLoading" :data="history" size="small" empty-text="没有匹配的历史记录"
+                    row-class-name="clickable-row" @row-click="(row) => openRow(row, 'requests')">
+            <el-table-column prop="at" label="时间" width="90" />
+            <el-table-column label="学号" width="130">
+              <template #default="{ row }">
+                <span v-if="row.account" class="link" @click.stop="filterByAccount(row.account)">{{ row.account }}</span>
+                <span v-else class="muted">—</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="host" label="目标" min-width="170" show-overflow-tooltip />
+            <el-table-column prop="path" label="路径" min-width="220" show-overflow-tooltip>
+              <template #default="{ row }"><span class="mono">{{ row.path }}</span></template>
             </el-table-column>
             <el-table-column label="出口" width="110">
               <template #default="{ row }">

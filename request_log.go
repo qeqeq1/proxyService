@@ -37,6 +37,8 @@ type requestRecord struct {
 	Error  string `json:"error,omitempty"`
 	Millis int64  `json:"millis"`
 	Bytes  int    `json:"bytes"`
+	// Outcome 是分类结果，只有落盘的历史日志需要，内存列表不必展示。
+	Outcome string `json:"outcome,omitempty"`
 }
 
 const requestLogLimit = 200

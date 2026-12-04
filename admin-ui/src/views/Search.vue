@@ -11,17 +11,26 @@ const sessions = ref([])
 const nodes = ref([])
 const requests = ref([])
 const events = ref([])
+const historyLogs = ref([])
 const loading = ref(false)
 const error = ref('')
 
 async function load() {
   loading.value = true
   try {
-    const [s, n, r, m] = await Promise.all([api.sessions(), api.nodes(), api.requests(200), api.metrics('1h')])
+    const query = keyword.value.trim()
+    const [s, n, r, m, h] = await Promise.all([
+      api.sessions(),
+      api.nodes(),
+      api.requests(200),
+      api.metrics('1h'),
+      query ? api.searchRequests({ q: query, limit: 200 }) : Promise.resolve({ records: [] })
+    ])
     sessions.value = s.sessions || []
     nodes.value = n.nodes || []
     requests.value = r.requests || []
     events.value = m.events || []
+    historyLogs.value = h.records || []
     error.value = ''
   } catch (e) {
     error.value = e.message
@@ -34,6 +43,7 @@ load()
 
 watch(() => route.query.q, (value) => {
   keyword.value = String(value || '')
+  load()
 })
 
 function hit(value) {
@@ -47,10 +57,8 @@ const matchedSessions = computed(() => sessions.value.filter((row) =>
 const matchedNodes = computed(() => nodes.value.filter((row) =>
   hit(row.id) || hit(row.name) || hit(row.publicIp) || hit(row.version)))
 
-const matchedLogs = computed(() => {
-  const rows = [...requests.value, ...events.value]
-  return rows.filter((row) => hit(row.account) || hit(row.host) || hit(row.path) || hit(row.error)).slice(0, 100)
-})
+// 日志部分走历史库，覆盖最近 7 天，不只内存里的 200 条。
+const matchedLogs = computed(() => historyLogs.value)
 
 const total = computed(() => matchedSessions.value.length + matchedNodes.value.length + matchedLogs.value.length)
 
@@ -111,7 +119,10 @@ function submit() {
     </el-card>
 
     <el-card shadow="never">
-      <template #header>日志 {{ matchedLogs.length }}</template>
+      <template #header>
+        历史日志 {{ matchedLogs.length }}
+        <span class="muted" style="font-weight: normal">保留最近 7 天</span>
+      </template>
       <el-table :data="matchedLogs" size="small" empty-text="没有匹配的日志">
         <el-table-column prop="at" label="时间" width="90" />
         <el-table-column prop="host" label="目标" min-width="170" show-overflow-tooltip />

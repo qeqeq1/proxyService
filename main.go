@@ -99,8 +99,10 @@ type proxyServer struct {
 	freezes   *freezeArchive
 	// recent 是最近请求的环形缓冲，后台按学号与出口排查用。
 	recent *requestLog
-	config *configStore
-	system *systemSampler
+	// requestLog 把请求记录批量写进配置库，供历史查询。
+	requestLog *requestLogWriter
+	config     *configStore
+	system     *systemSampler
 	// 由 controller 自己托管的 agent 升级包。
 	// multiExit 决定是否把上游请求交给出口节点。
 	//
@@ -428,6 +430,7 @@ func main() {
 
 	// 节点表与 agent 路由始终启用：是否派发由 multiExit 开关决定，可在后台改。
 	{
+		server.requestLog = newRequestLogWriter(config)
 		server.nodes = newNodeRegistry()
 		server.agentToken = *nodeToken
 		server.nodeTokens = parseNodeTokens(*nodeTokens)
@@ -642,17 +645,22 @@ func (s *proxyServer) handleRequest(w http.ResponseWriter, r *http.Request) {
 			s.metrics.observe(outcome, account, host, targetPath, route.node, status, failureText, time.Since(started), flagged)
 		}
 		if s.recent != nil && route.attempted {
-			s.recent.add(requestRecord{
+			record := requestRecord{
 				At:      started.Format("15:04:05"),
 				Account: account,
 				Host:    host,
 				Path:    targetPath,
 				Node:    route.node,
 				Status:  status,
+				Outcome: outcome,
 				Error:   failureText,
 				Millis:  time.Since(started).Milliseconds(),
 				Bytes:   responseBytes,
-			})
+			}
+			s.recent.add(record)
+			if s.requestLog != nil {
+				s.requestLog.enqueue(record)
+			}
 		}
 	}()
 
@@ -1144,6 +1152,7 @@ func (s *proxyServer) flushDirty() {
 
 // shutdown 在进程退出前把内存状态写盘；调用方保证不再有并发请求。
 func (s *proxyServer) shutdown() {
+	s.requestLog.close()
 	s.flushDirty()
 	if s.store != nil {
 		_ = s.store.flush()

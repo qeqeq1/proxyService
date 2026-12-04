@@ -2,11 +2,11 @@ package main
 
 import (
 	"database/sql"
-	"strings"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -55,6 +55,20 @@ CREATE TABLE IF NOT EXISTS audit (
 	detail TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_audit_at ON audit(at);
+CREATE TABLE IF NOT EXISTS request_log (
+	id      INTEGER PRIMARY KEY AUTOINCREMENT,
+	at      TEXT NOT NULL,
+	account TEXT,
+	host    TEXT NOT NULL,
+	path    TEXT NOT NULL,
+	node    TEXT,
+	status  INTEGER NOT NULL DEFAULT 0,
+	message INTEGER NOT NULL DEFAULT 0,
+	outcome TEXT,
+	error   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_request_log_at ON request_log(at);
+CREATE INDEX IF NOT EXISTS idx_request_log_account ON request_log(account);
 `
 
 func openConfigStore(path string) (*configStore, error) {

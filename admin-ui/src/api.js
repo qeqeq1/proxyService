@@ -34,6 +34,7 @@ export const api = {
   metrics: (range) => get('metrics?range=' + encodeURIComponent(range)),
   nodes: () => get('nodes'),
   requests: (limit = 30) => get('requests?limit=' + limit),
+  searchRequests: (params) => get('requests/search?' + new URLSearchParams(params).toString()),
   freezes: () => get('freezes'),
   allowlist: () => get('allowlist'),
   settings: () => get('settings'),
