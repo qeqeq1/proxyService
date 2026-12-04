@@ -34,6 +34,12 @@ const memPct = computed(() => {
   return (system.value.memUsed * 100) / system.value.memTotal
 })
 const rx = computed(() => system.value.rxKBs ?? 0)
+const storeError = computed(() => store.value.lastErr || '')
+const storeSize = computed(() => {
+  const bytes = store.value.fileBytes || 0
+  if (bytes <= 0) return ''
+  return bytes > 1024 * 1024 ? (bytes / 1024 / 1024).toFixed(1) + ' MB' : Math.round(bytes / 1024) + ' KB'
+})
 const lastSave = computed(() => {
   const raw = store.value.lastSaveAt
   if (!raw) return '—'
@@ -86,6 +92,8 @@ function outcomeLabel(value) {
       :title="`最近一小时命中冻结页 ${freezeRecent} 次，最后一次 ${status.freezeLast || ''}，出口 ${status.freezeLastNode || '本机'}`"
     />
     <el-alert v-if="error" type="warning" show-icon :closable="false" class="mb" :title="error" />
+    <el-alert v-if="storeError" type="error" show-icon :closable="false" class="mb"
+              :title="'凭据库写入失败：' + storeError" />
 
     <div class="card-grid">
       <div class="stat">
@@ -170,6 +178,7 @@ function outcomeLabel(value) {
       <div class="stat">
         <div class="stat-label">凭据库写入</div>
         <div class="stat-value" style="font-size: 16px">{{ lastSave }}</div>
+        <div class="muted" v-if="storeSize">{{ storeSize }}</div>
       </div>
     </div>
 
