@@ -6,6 +6,8 @@ import LineChart from '../components/LineChart.vue'
 
 const status = ref({})
 const metrics = ref({})
+const system = ref({})
+const nodes = ref([])
 const range = ref('1h')
 const error = ref('')
 
@@ -20,13 +22,35 @@ const events = computed(() => metrics.value.events || [])
 const series = computed(() => metrics.value.series || [])
 const targets = computed(() => metrics.value.targets || [])
 const outcomes = computed(() => Object.entries(metrics.value.outcomes || {}).sort((a, b) => b[1] - a[1]))
+const limiter = computed(() => status.value.limiter || {})
+const latency = computed(() => metrics.value.latency || {})
+const onlineNodes = computed(() => nodes.value.filter((n) => n.online).length)
+const tunnelNodes = computed(() => nodes.value.filter((n) => n.online && n.tunnel).length)
+const flagged = computed(() => metrics.value.flagged ?? 0)
+const suspected = computed(() => !!metrics.value.suspected)
+const cpu = computed(() => system.value.supported ? system.value.cpu : null)
+const memPct = computed(() => {
+  if (!system.value.supported || !system.value.memTotal) return null
+  return (system.value.memUsed * 100) / system.value.memTotal
+})
+const rx = computed(() => system.value.rxKBs ?? 0)
+const lastSave = computed(() => {
+  const raw = store.value.lastSaveAt
+  if (!raw) return '—'
+  const at = new Date(raw)
+  if (Number.isNaN(at.getTime())) return '—'
+  return at.toLocaleTimeString('zh-CN', { hour12: false })
+})
+const tx = computed(() => system.value.txKBs ?? 0)
 const freezeRecent = computed(() => status.value.freezeRecent ?? 0)
 
 async function load() {
   try {
-    const [s, m] = await Promise.all([api.status(), api.metrics(range.value)])
+    const [s, m, sys, n] = await Promise.all([api.status(), api.metrics(range.value), api.system(), api.nodes()])
     status.value = s
     metrics.value = m
+    system.value = sys || {}
+    nodes.value = n.nodes || []
     error.value = ''
   } catch (e) {
     error.value = e.message
@@ -95,6 +119,57 @@ function outcomeLabel(value) {
       <div class="stat">
         <div class="stat-label">运行时长</div>
         <div class="stat-value" style="font-size: 16px">{{ status.uptime || '-' }}</div>
+      </div>
+    </div>
+
+    <div class="card-grid mt">
+      <div class="stat">
+        <div class="stat-label">在线节点</div>
+        <div class="stat-value">{{ onlineNodes }} <span class="muted">/ {{ nodes.length }}</span></div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">隧道正常</div>
+        <div class="stat-value" :class="{ warn: tunnelNodes < onlineNodes }">{{ tunnelNodes }}</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">在途请求</div>
+        <div class="stat-value">{{ limiter.inFlight ?? 0 }} <span class="muted">/ {{ limiter.maxInFlight ?? '-' }}</span></div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">被限流拒绝</div>
+        <div class="stat-value" :class="{ warn: (limiter.rejected || 0) > 0 }">{{ limiter.rejected ?? 0 }}</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">p50 延迟</div>
+        <div class="stat-value">{{ latency.p50 ?? 0 }} ms</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">最大延迟</div>
+        <div class="stat-value">{{ latency.max ?? 0 }} ms</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">需重登</div>
+        <div class="stat-value" :class="{ warn: flagged > 0 }">{{ flagged }}</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">会话状态</div>
+        <div class="stat-value" style="font-size: 16px" :class="{ warn: suspected }">{{ suspected ? '多次需重登' : '正常' }}</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">CPU</div>
+        <div class="stat-value" :class="{ warn: cpu >= 80 }">{{ cpu == null ? '不支持' : cpu.toFixed(0) + '%' }}</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">内存</div>
+        <div class="stat-value" :class="{ warn: memPct >= 85 }">{{ memPct == null ? '不支持' : memPct.toFixed(0) + '%' }}</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">入站 / 出站</div>
+        <div class="stat-value" style="font-size: 16px">{{ rx.toFixed(0) }} / {{ tx.toFixed(0) }} KB/s</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">凭据库写入</div>
+        <div class="stat-value" style="font-size: 16px">{{ lastSave }}</div>
       </div>
     </div>
 
