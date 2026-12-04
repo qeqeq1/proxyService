@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
@@ -24,6 +24,9 @@ async function load() {
 
 usePolling(load, 5000)
 
+const page = ref(1)
+const pageSize = ref(50)
+
 const filtered = computed(() => {
   const key = keyword.value.trim().toLowerCase()
   return rows.value.filter((row) => {
@@ -31,6 +34,16 @@ const filtered = computed(() => {
     if (!key) return true
     return [row.account, row.id, row.remoteIp, row.userAgent].some((v) => (v || '').toLowerCase().includes(key))
   })
+})
+
+const paged = computed(() => {
+  const start = (page.value - 1) * pageSize.value
+  return filtered.value.slice(start, start + pageSize.value)
+})
+
+watch([filtered, pageSize], () => {
+  const max = Math.max(1, Math.ceil(filtered.value.length / pageSize.value))
+  if (page.value > max) page.value = 1
 })
 
 async function kick(row) {
@@ -81,7 +94,7 @@ function idle(seconds) {
     </div>
 
     <el-card shadow="never">
-      <el-table :data="filtered" size="small" empty-text="没有匹配的会话">
+      <el-table :data="paged" size="small" empty-text="没有匹配的会话">
         <el-table-column label="学号 / 会话" width="180">
           <template #default="{ row }">
             <div v-if="row.account" class="link" @click="router.push({ path: '/logs', query: { q: row.account } })">{{ row.account }}</div>
@@ -116,6 +129,17 @@ function idle(seconds) {
           </template>
         </el-table-column>
       </el-table>
+      <div class="pager">
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
+          :page-sizes="[20, 50, 100, 200]"
+          :total="filtered.length"
+          layout="total, sizes, prev, pager, next"
+          background
+          small
+        />
+      </div>
     </el-card>
   </div>
 </template>
@@ -124,4 +148,5 @@ function idle(seconds) {
 .mb { margin-bottom: 12px; }
 .link { color: #409eff; cursor: pointer; }
 .link:hover { text-decoration: underline; }
+.pager { display: flex; justify-content: flex-end; margin-top: 12px; }
 </style>

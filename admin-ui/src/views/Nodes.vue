@@ -193,6 +193,9 @@ function hostLine(row) {
           </template>
         </el-table-column>
         <el-table-column prop="inflight" label="在途" width="70" />
+        <el-table-column label="最后心跳" width="110">
+          <template #default="{ row }">{{ row.lastSeen || '—' }}</template>
+        </el-table-column>
         <el-table-column label="操作" width="280" fixed="right">
           <template #default="{ row }">
             <el-button size="small" :type="row.enabled ? 'warning' : 'success'" link @click="toggle(row)">

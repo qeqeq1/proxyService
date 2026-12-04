@@ -50,7 +50,7 @@ const filteredEvents = computed(() => events.value.filter(match))
 watch(
   () => route.query,
   (query) => {
-    if (query.tab) tab.value = String(query.tab)
+    if (query.tab && ['requests', 'events', 'freezes'].includes(String(query.tab))) tab.value = String(query.tab)
     if (query.q !== undefined) keyword.value = String(query.q)
   },
   { immediate: true }

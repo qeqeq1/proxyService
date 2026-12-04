@@ -25,6 +25,11 @@ const menu = [
 
 const isLogin = computed(() => route.meta.plain === true)
 
+// 模板里不能直接引用 location，必须包一层。
+function logout() {
+  window.location.href = '/__admin__/logout'
+}
+
 function refresh() {
   refreshTick.value++
 }
@@ -87,7 +92,7 @@ onUnmounted(() => window.removeEventListener('resize', onResize))
         <span class="spacer" />
         <el-button link @click="refresh">刷新</el-button>
         <el-tag size="small" type="info">{{ version }}</el-tag>
-        <el-button link type="primary" @click="location.href = '/__admin__/logout'">退出</el-button>
+        <el-button link type="primary" @click="logout">退出</el-button>
       </el-header>
       <el-main class="main">
         <router-view />

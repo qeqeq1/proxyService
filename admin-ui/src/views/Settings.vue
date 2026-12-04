@@ -94,7 +94,7 @@ async function saveCredentials() {
   try {
     const result = await api.saveCredentials({ ...credential })
     ElMessage.success(result.message || '已更新，请重新登录')
-    setTimeout(() => (location.href = '/__admin__/login'), 800)
+    setTimeout(() => (window.location.href = '/__admin__/login'), 800)
   } catch (e) {
     ElMessage.error(e.message)
   }
