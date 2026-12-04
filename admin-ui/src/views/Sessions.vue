@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
+import CopyText from '../components/CopyText.vue'
 import { usePolling } from '../usePolling'
 
 const rows = ref([])
@@ -85,7 +86,7 @@ function idle(seconds) {
           <template #default="{ row }">
             <div v-if="row.account" class="link" @click="router.push({ path: '/logs', query: { q: row.account } })">{{ row.account }}</div>
             <div v-else>—</div>
-            <div class="muted mono">{{ row.id }}</div>
+            <div class="muted"><CopyText :text="row.id" class="mono" /></div>
           </template>
         </el-table-column>
         <el-table-column prop="remoteIp" label="来源 IP" width="130" />

@@ -64,6 +64,7 @@ func (s *proxyServer) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/__admin__/api/update/apply", s.handleAdminUpdateApply)
 	mux.HandleFunc("/__admin__/api/freezes/body", s.handleAdminFreezeBody)
 	mux.HandleFunc("/__admin__/login", s.handleAdminLogin)
+	mux.HandleFunc("/__admin__/api/login", s.handleAdminLoginAPI)
 	mux.HandleFunc("/__admin__/ui/", s.handleAdminUIAsset)
 	mux.HandleFunc("/__admin__/logout", s.handleAdminLogout)
 }

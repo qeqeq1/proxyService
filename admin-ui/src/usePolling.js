@@ -1,8 +1,10 @@
-import { onMounted, onUnmounted } from 'vue'
+import { inject, onMounted, onUnmounted, watch } from 'vue'
 
-// 页面打开时拉一次，之后按间隔刷新；页面卸载时自动停。
+// 页面打开时拉一次，之后按间隔刷新；顶栏的刷新按钮会触发同一个函数。
 export function usePolling(fn, interval = 5000) {
+  const tick = inject('refresh', null)
   let timer = null
+
   onMounted(() => {
     fn()
     timer = setInterval(fn, interval)
@@ -10,4 +12,7 @@ export function usePolling(fn, interval = 5000) {
   onUnmounted(() => {
     if (timer) clearInterval(timer)
   })
+  if (tick) {
+    watch(tick, () => fn())
+  }
 }

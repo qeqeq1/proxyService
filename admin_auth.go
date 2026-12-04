@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/subtle"
+	"encoding/json"
 	"net"
 	"net/http"
 	"strings"
@@ -212,9 +213,64 @@ func (s *proxyServer) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 登录页由前端渲染，这里只给入口。
+	page, err := adminPageHTML()
+	if err != nil {
+		http.Error(w, "后台页面缺失，请检查编译产物", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write([]byte(adminLoginPage("")))
+	_, _ = w.Write(page)
+}
+
+// handleAdminLoginAPI 供前端以 JSON 提交登录，成功后就地写入会话 Cookie。
+func (s *proxyServer) handleAdminLoginAPI(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if s.adminUser == "" && s.adminPass == "" && s.config == nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "后台未配置账号密码，只允许本机访问"})
+		return
+	}
+
+	ip := requestIP(r)
+	if !s.loginGuard.allow(ip, time.Now()) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "尝试次数过多，请一分钟后再试"})
+		return
+	}
+
+	var request struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4*1024)).Decode(&request); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求体不是合法 JSON"})
+		return
+	}
+
+	if subtle.ConstantTimeCompare([]byte(request.Username), []byte(s.adminUsername())) != 1 ||
+		!s.verifyAdminPassword(request.Password) {
+		s.loginGuard.fail(ip, time.Now())
+		writeAuditTrail("login_failed", request.Username, ip)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "账号或密码不正确"})
+		return
+	}
+
+	s.loginGuard.clear(ip)
+	token := s.adminSessions.create()
+	writeAuditTrail("login_ok", request.Username, ip)
+	http.SetCookie(w, &http.Cookie{
+		Name:     adminCookieName,
+		Value:    token,
+		Path:     "/__admin__",
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+		Secure:   s.adminCookieSecure(r),
+		MaxAge:   int(adminSessionTTL.Seconds()),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // handleAdminLogout 清掉服务端会话并删除 Cookie。

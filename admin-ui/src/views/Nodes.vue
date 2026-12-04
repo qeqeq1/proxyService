@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
+import CopyText from '../components/CopyText.vue'
 import { usePolling } from '../usePolling'
 
 const rows = ref([])
@@ -151,7 +152,7 @@ function hostLine(row) {
     <el-card shadow="never">
       <el-table :data="filtered" size="small" empty-text="没有匹配的节点">
         <el-table-column prop="id" label="节点" width="130" fixed>
-          <template #default="{ row }"><span class="mono">{{ row.id }}</span></template>
+          <template #default="{ row }"><CopyText :text="row.id" /></template>
         </el-table-column>
         <el-table-column prop="name" label="名称" width="130">
           <template #default="{ row }">{{ row.name || '—' }}</template>
@@ -164,7 +165,7 @@ function hostLine(row) {
         <el-table-column label="主机" min-width="220">
           <template #default="{ row }">
             <div>{{ hostLine(row) }}</div>
-            <div class="muted mono">{{ row.publicIp || '—' }}</div>
+            <div class="muted"><CopyText v-if="row.publicIp" :text="row.publicIp" /><span v-else>—</span></div>
           </template>
         </el-table-column>
         <el-table-column label="版本" width="100">

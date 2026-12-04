@@ -1,0 +1,1 @@
+import{y as o,z as a,p as r,A as s}from"./index-C_mREABd.js";function u(t,l=5e3){const n=s("refresh",null);let e=null;o(()=>{t(),e=setInterval(t,l)}),a(()=>{e&&clearInterval(e)}),n&&r(n,()=>t())}export{u};

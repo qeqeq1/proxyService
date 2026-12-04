@@ -2,8 +2,8 @@
 async function get(path) {
   const res = await fetch('/__admin__/api/' + path, { credentials: 'same-origin' })
   if (res.status === 401) {
-    location.href = '/__admin__/login'
-    throw new Error('未登录')
+    location.hash = '#/login'
+    throw new Error('登录已失效，请重新登录')
   }
   if (!res.ok) {
     const body = await res.json().catch(() => ({}))
@@ -20,8 +20,8 @@ async function post(path, payload) {
     body: payload === undefined ? undefined : JSON.stringify(payload)
   })
   if (res.status === 401) {
-    location.href = '/__admin__/login'
-    throw new Error('未登录')
+    location.hash = '#/login'
+    throw new Error('登录已失效，请重新登录')
   }
   const body = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(body.error || res.statusText)
@@ -39,6 +39,7 @@ export const api = {
   settings: () => get('settings'),
   system: () => get('system'),
   update: () => get('update'),
+  login: (username, password) => post('login', { username, password }),
 
   kick: (id) => post('kick?id=' + encodeURIComponent(id)),
   purge: (older) => post('purge?older=' + encodeURIComponent(older)),

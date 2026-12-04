@@ -12,6 +12,7 @@ const freezes = ref([])
 const error = ref('')
 const route = useRoute()
 const drawer = ref({ visible: false, row: null, kind: 'requests' })
+const freezeFrame = ref({ visible: false, id: '', at: '' })
 
 // 筛选：出口、状态段、关键词（目标、路径、学号、错误文本）。
 const nodeFilter = ref('')
@@ -60,8 +61,11 @@ function openRow(row, kind) {
 }
 
 function openFreezeBody(row) {
-  window.open('/__admin__/api/freezes/body?id=' + encodeURIComponent(row.id), '_blank', 'noopener')
+  freezeFrame.value = { visible: true, id: row.id, at: row.at || '' }
 }
+
+const freezeSrc = computed(() =>
+  freezeFrame.value.id ? '/__admin__/api/freezes/body?id=' + encodeURIComponent(freezeFrame.value.id) : '')
 
 function filterByAccount(account) {
   if (!account) return
@@ -236,6 +240,10 @@ async function clearFreezes() {
       </el-tabs>
     </el-card>
 
+    <el-drawer v-model="freezeFrame.visible" :title="'冻结原文 ' + freezeFrame.at" size="70%">
+      <iframe v-if="freezeSrc" :src="freezeSrc" sandbox="" class="freeze-frame" />
+    </el-drawer>
+
     <el-drawer v-model="drawer.visible" title="请求详情" size="420px">
       <el-descriptions :column="1" size="small" border>
         <el-descriptions-item v-for="item in drawerRows" :key="item.label" :label="item.label">
@@ -254,4 +262,5 @@ async function clearFreezes() {
 .link { color: #409eff; cursor: pointer; }
 .link:hover { text-decoration: underline; }
 :deep(.clickable-row) { cursor: pointer; }
+.freeze-frame { width: 100%; height: 100%; border: 0; background: #fff; }
 </style>
