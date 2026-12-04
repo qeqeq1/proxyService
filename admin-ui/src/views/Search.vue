@@ -20,7 +20,7 @@ async function load() {
   try {
     const query = keyword.value.trim()
     const [s, n, r, m, h] = await Promise.all([
-      api.sessions(),
+      api.sessions({ q: query, pageSize: 20 }),
       api.nodes(),
       api.requests(200),
       api.metrics('1h'),
@@ -51,8 +51,8 @@ function hit(value) {
   return key !== '' && String(value || '').toLowerCase().includes(key)
 }
 
-const matchedSessions = computed(() => sessions.value.filter((row) =>
-  hit(row.account) || hit(row.id) || hit(row.remoteIp) || hit(row.userAgent)))
+// 会话的过滤在服务端做，这里直接用返回结果。
+const matchedSessions = computed(() => sessions.value)
 
 const matchedNodes = computed(() => nodes.value.filter((row) =>
   hit(row.id) || hit(row.name) || hit(row.publicIp) || hit(row.version)))

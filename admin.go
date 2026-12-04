@@ -195,8 +195,71 @@ func (s *proxyServer) handleAdminSessions(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	sort.Slice(rows, func(a, b int) bool { return rows[a].IdleSeconds < rows[b].IdleSeconds })
-	writeJSON(w, http.StatusOK, map[string]any{"sessions": rows, "store": s.adminStatusSnapshot().Store})
+	// 过滤在服务端做：几千条会话一次全发下去，页面也渲染不动。
+	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	onlyLogged := r.URL.Query().Get("onlyLogged") == "1"
+	if query != "" || onlyLogged {
+		filtered := make([]sessionRow, 0, len(rows))
+		for _, row := range rows {
+			if onlyLogged && !row.HasLogin {
+				continue
+			}
+			if query != "" && !strings.Contains(strings.ToLower(row.Account), query) &&
+				!strings.Contains(strings.ToLower(row.ID), query) &&
+				!strings.Contains(strings.ToLower(row.RemoteIP), query) &&
+				!strings.Contains(strings.ToLower(row.UserAgent), query) {
+				continue
+			}
+			filtered = append(filtered, row)
+		}
+		rows = filtered
+	}
+
+	sortKey := r.URL.Query().Get("sort")
+	descending := r.URL.Query().Get("order") == "desc"
+	less := func(a, b sessionRow) bool { return a.IdleSeconds < b.IdleSeconds }
+	switch sortKey {
+	case "cookies":
+		less = func(a, b sessionRow) bool { return a.Cookies < b.Cookies }
+	case "requests":
+		less = func(a, b sessionRow) bool { return a.Requests < b.Requests }
+	case "account":
+		less = func(a, b sessionRow) bool { return a.Account < b.Account }
+	}
+	sort.Slice(rows, func(a, b int) bool {
+		if descending {
+			return less(rows[b], rows[a])
+		}
+		return less(rows[a], rows[b])
+	})
+
+	page, pageSize := 1, 20
+	if value, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && value > 0 {
+		page = value
+	}
+	if value, err := strconv.Atoi(r.URL.Query().Get("pageSize")); err == nil && value > 0 {
+		pageSize = value
+	}
+	if pageSize > 200 {
+		pageSize = 200
+	}
+	total := len(rows)
+	start := (page - 1) * pageSize
+	if start > total {
+		start = total
+	}
+	end := start + pageSize
+	if end > total {
+		end = total
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sessions": rows[start:end],
+		"total":    total,
+		"page":     page,
+		"pageSize": pageSize,
+		"store":    s.adminStatusSnapshot().Store,
+	})
 }
 
 func (s *proxyServer) handleAdminKick(w http.ResponseWriter, r *http.Request) {

@@ -30,7 +30,7 @@ async function post(path, payload) {
 
 export const api = {
   status: () => get('status'),
-  sessions: () => get('sessions'),
+  sessions: (params = {}) => get('sessions?' + new URLSearchParams(params).toString()),
   metrics: (range) => get('metrics?range=' + encodeURIComponent(range)),
   nodes: () => get('nodes'),
   requests: (limit = 30) => get('requests?limit=' + limit),

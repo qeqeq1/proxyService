@@ -3,71 +3,55 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
-import CopyText from '../components/CopyText.vue'
 import { usePolling } from '../usePolling'
+import CopyText from '../components/CopyText.vue'
 
+const router = useRouter()
 const rows = ref([])
+const total = ref(0)
+const page = ref(1)
+const pageSize = ref(20)
 const keyword = ref('')
 const onlyLogged = ref(false)
+const sort = ref({ prop: '', order: '' })
 const error = ref('')
-const router = useRouter()
+const loading = ref(false)
 
+// 过滤、排序、分页全部在服务端做，前端只拿当前这一页。
 async function load() {
+  loading.value = true
   try {
-    const data = await api.sessions()
+    const data = await api.sessions({
+      page: page.value,
+      pageSize: pageSize.value,
+      q: keyword.value.trim(),
+      onlyLogged: onlyLogged.value ? '1' : '0',
+      sort: sort.value.prop,
+      order: sort.value.order === 'ascending' ? 'asc' : sort.value.order === 'descending' ? 'desc' : ''
+    })
     rows.value = data.sessions || []
+    total.value = data.total ?? rows.value.length
     error.value = ''
   } catch (e) {
     error.value = e.message
+  } finally {
+    loading.value = false
   }
 }
 
-// 会话列表数据量随人数增长，刷新间隔比别的页面长一些。
 usePolling(load, 10000)
 
-const page = ref(1)
-const pageSize = ref(50)
+// 条件变化时回到第一页，避免停在一个没有数据的页码上。
+watch([keyword, onlyLogged, pageSize, sort], () => {
+  page.value = 1
+  load()
+}, { deep: true })
 
-const filtered = computed(() => {
-  const key = keyword.value.trim().toLowerCase()
-  return rows.value.filter((row) => {
-    if (onlyLogged.value && !row.hasLogin) return false
-    if (!key) return true
-    return [row.account, row.id, row.remoteIp, row.userAgent].some((v) => (v || '').toLowerCase().includes(key))
-  })
-})
-
-const sortState = ref({ prop: '', order: '' })
-
-// 排序作用于全部筛选结果，而不是当前页，避免「只排了 50 条」的错觉。
-const sorted = computed(() => {
-  const rows = [...filtered.value]
-  const { prop, order } = sortState.value
-  if (!prop || !order) return rows
-  const direction = order === 'ascending' ? 1 : -1
-  rows.sort((a, b) => {
-    const left = a[prop] ?? 0
-    const right = b[prop] ?? 0
-    if (left === right) return 0
-    return left > right ? direction : -direction
-  })
-  return rows
-})
-
-const paged = computed(() => {
-  const start = (page.value - 1) * pageSize.value
-  return sorted.value.slice(start, start + pageSize.value)
-})
+watch(page, load)
 
 function handleSort({ prop, order }) {
-  sortState.value = { prop: prop || '', order: order || '' }
-  page.value = 1
+  sort.value = { prop: prop || '', order: order || '' }
 }
-
-watch([filtered, pageSize], () => {
-  const max = Math.max(1, Math.ceil(filtered.value.length / pageSize.value))
-  if (page.value > max) page.value = 1
-})
 
 async function kick(row) {
   try {
@@ -104,6 +88,8 @@ function idle(seconds) {
   if (seconds < 3600) return `${Math.floor(seconds / 60)} 分`
   return `${Math.floor(seconds / 3600)} 小时`
 }
+
+const summary = computed(() => `共 ${total.value} 条`)
 </script>
 
 <template>
@@ -112,12 +98,13 @@ function idle(seconds) {
     <div class="toolbar">
       <el-input v-model="keyword" placeholder="按学号、会话、IP 或 UA 过滤" clearable style="width: 300px" />
       <el-switch v-model="onlyLogged" active-text="只看已登录" />
+      <span class="muted">{{ summary }}</span>
       <span style="flex: 1" />
       <el-button @click="purge">清理空闲</el-button>
     </div>
 
     <el-card shadow="never">
-      <el-table :data="paged" size="small" empty-text="没有匹配的会话" @sort-change="handleSort">
+      <el-table v-loading="loading" :data="rows" size="small" empty-text="没有匹配的会话" @sort-change="handleSort">
         <el-table-column label="学号 / 会话" width="180">
           <template #default="{ row }">
             <div v-if="row.account" class="link" @click="router.push({ path: '/logs', query: { q: row.account } })">{{ row.account }}</div>
@@ -157,7 +144,7 @@ function idle(seconds) {
           v-model:current-page="page"
           v-model:page-size="pageSize"
           :page-sizes="[20, 50, 100, 200]"
-          :total="filtered.length"
+          :total="total"
           layout="total, sizes, prev, pager, next"
           background
           small
