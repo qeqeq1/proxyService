@@ -36,10 +36,32 @@ const filtered = computed(() => {
   })
 })
 
+const sortState = ref({ prop: '', order: '' })
+
+// 排序作用于全部筛选结果，而不是当前页，避免「只排了 50 条」的错觉。
+const sorted = computed(() => {
+  const rows = [...filtered.value]
+  const { prop, order } = sortState.value
+  if (!prop || !order) return rows
+  const direction = order === 'ascending' ? 1 : -1
+  rows.sort((a, b) => {
+    const left = a[prop] ?? 0
+    const right = b[prop] ?? 0
+    if (left === right) return 0
+    return left > right ? direction : -direction
+  })
+  return rows
+})
+
 const paged = computed(() => {
   const start = (page.value - 1) * pageSize.value
-  return filtered.value.slice(start, start + pageSize.value)
+  return sorted.value.slice(start, start + pageSize.value)
 })
+
+function handleSort({ prop, order }) {
+  sortState.value = { prop: prop || '', order: order || '' }
+  page.value = 1
+}
 
 watch([filtered, pageSize], () => {
   const max = Math.max(1, Math.ceil(filtered.value.length / pageSize.value))
@@ -94,7 +116,7 @@ function idle(seconds) {
     </div>
 
     <el-card shadow="never">
-      <el-table :data="paged" size="small" empty-text="没有匹配的会话">
+      <el-table :data="paged" size="small" empty-text="没有匹配的会话" @sort-change="handleSort">
         <el-table-column label="学号 / 会话" width="180">
           <template #default="{ row }">
             <div v-if="row.account" class="link" @click="router.push({ path: '/logs', query: { q: row.account } })">{{ row.account }}</div>
@@ -106,10 +128,10 @@ function idle(seconds) {
         <el-table-column prop="userAgent" label="UA" min-width="260" show-overflow-tooltip>
           <template #default="{ row }"><span class="muted">{{ row.userAgent || '—' }}</span></template>
         </el-table-column>
-        <el-table-column label="空闲" width="90">
+        <el-table-column label="空闲" width="90" prop="idleSeconds" sortable="custom">
           <template #default="{ row }">{{ idle(row.idleSeconds || 0) }}</template>
         </el-table-column>
-        <el-table-column label="Cookie" width="80">
+        <el-table-column label="Cookie" width="80" prop="cookies" sortable="custom">
           <template #default="{ row }">{{ row.cookies }}</template>
         </el-table-column>
         <el-table-column label="状态" width="110">
@@ -119,7 +141,7 @@ function idle(seconds) {
             <el-tag v-else size="small" type="warning">未登录</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="requests" label="请求" width="80" />
+        <el-table-column prop="requests" label="请求" width="80" sortable="custom" />
         <el-table-column label="凭据到期" width="110">
           <template #default="{ row }">{{ row.expiresIn || '—' }}</template>
         </el-table-column>

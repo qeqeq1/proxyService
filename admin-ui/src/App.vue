@@ -10,6 +10,7 @@ const refreshTick = ref(0)
 const navOpen = ref(false)
 const isMobile = ref(false)
 const keyword = ref('')
+const dark = ref(localStorage.getItem('admin.theme') === 'dark')
 
 // 各页面的 usePolling 会监听这个计数，点刷新时立即重新拉取。
 provide('refresh', refreshTick)
@@ -30,6 +31,16 @@ function logout() {
   window.location.href = '/__admin__/logout'
 }
 
+function toggleTheme() {
+  dark.value = !dark.value
+  localStorage.setItem('admin.theme', dark.value ? 'dark' : 'light')
+  applyTheme()
+}
+
+function applyTheme() {
+  document.documentElement.classList.toggle('dark', dark.value)
+}
+
 function refresh() {
   refreshTick.value++
 }
@@ -46,6 +57,7 @@ function onResize() {
 }
 
 onMounted(async () => {
+  applyTheme()
   onResize()
   window.addEventListener('resize', onResize)
   if (isLogin.value) return
@@ -91,6 +103,7 @@ onUnmounted(() => window.removeEventListener('resize', onResize))
         />
         <span class="spacer" />
         <el-button link @click="refresh">刷新</el-button>
+        <el-button link @click="toggleTheme">{{ dark ? '浅色' : '深色' }}</el-button>
         <el-tag size="small" type="info">{{ version }}</el-tag>
         <el-button link type="primary" @click="logout">退出</el-button>
       </el-header>
@@ -103,10 +116,10 @@ onUnmounted(() => window.removeEventListener('resize', onResize))
 
 <style scoped>
 .layout { height: 100%; }
-.aside { background: #fff; border-right: 1px solid #e4e7ed; }
+.aside { background: var(--el-bg-color); border-right: 1px solid var(--el-border-color-light); }
 .brand { height: 56px; display: flex; align-items: center; padding: 0 18px; font-weight: 600; color: #303133; }
 .menu { border-right: none; }
-.header { display: flex; align-items: center; gap: 10px; background: #fff; border-bottom: 1px solid #e4e7ed; }
+.header { display: flex; align-items: center; gap: 10px; background: var(--el-bg-color); border-bottom: 1px solid var(--el-border-color-light); }
 .title { font-weight: 600; }
 .spacer { flex: 1; }
 .search { width: 260px; }
