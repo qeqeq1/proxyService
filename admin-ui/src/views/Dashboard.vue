@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { api } from '../api'
 import { usePolling } from '../usePolling'
 import LineChart from '../components/LineChart.vue'
@@ -11,44 +11,105 @@ const nodes = ref([])
 const range = ref('1h')
 const error = ref('')
 
+const RANGE_SECONDS = { '1h': 3600, '6h': 21600, '24h': 86400 }
+const STORAGE_KEY = 'admin.dashboard.cards'
+
 const sessions = computed(() => status.value.sessions ?? 0)
 const maxSessions = computed(() => status.value.maxSessions ?? 0)
 const store = computed(() => status.value.store || {})
+const limiter = computed(() => status.value.limiter || {})
+const latency = computed(() => metrics.value.latency || {})
 const total = computed(() => metrics.value.totalRequests ?? 0)
 const errors = computed(() => metrics.value.totalErrors ?? 0)
 const errorRate = computed(() => (total.value > 0 ? (errors.value * 100) / total.value : 0))
-const p95 = computed(() => metrics.value.latency?.p95 ?? 0)
 const events = computed(() => metrics.value.events || [])
 const series = computed(() => metrics.value.series || [])
 const targets = computed(() => metrics.value.targets || [])
 const outcomes = computed(() => Object.entries(metrics.value.outcomes || {}).sort((a, b) => b[1] - a[1]))
-const limiter = computed(() => status.value.limiter || {})
-const latency = computed(() => metrics.value.latency || {})
+const freezeRecent = computed(() => status.value.freezeRecent ?? 0)
+const storeError = computed(() => store.value.lastErr || '')
+
+// 平均 QPS：当前时间范围里的请求数除以秒数。
+const qps = computed(() => {
+  const seconds = RANGE_SECONDS[range.value] || 3600
+  return total.value / seconds
+})
+
 const onlineNodes = computed(() => nodes.value.filter((n) => n.online).length)
 const tunnelNodes = computed(() => nodes.value.filter((n) => n.online && n.tunnel).length)
-const flagged = computed(() => metrics.value.flagged ?? 0)
-const suspected = computed(() => !!metrics.value.suspected)
-const cpu = computed(() => system.value.supported ? system.value.cpu : null)
+const cpu = computed(() => (system.value.supported ? system.value.cpu : null))
 const memPct = computed(() => {
   if (!system.value.supported || !system.value.memTotal) return null
   return (system.value.memUsed * 100) / system.value.memTotal
 })
-const rx = computed(() => system.value.rxKBs ?? 0)
-const storeError = computed(() => store.value.lastErr || '')
+
+const lastSave = computed(() => {
+  const raw = store.value.lastSaveAt
+  if (!raw) return '—'
+  const at = new Date(raw)
+  return Number.isNaN(at.getTime()) ? '—' : at.toLocaleTimeString('zh-CN', { hour12: false })
+})
+
 const storeSize = computed(() => {
   const bytes = store.value.fileBytes || 0
   if (bytes <= 0) return ''
   return bytes > 1024 * 1024 ? (bytes / 1024 / 1024).toFixed(1) + ' MB' : Math.round(bytes / 1024) + ' KB'
 })
-const lastSave = computed(() => {
-  const raw = store.value.lastSaveAt
-  if (!raw) return '—'
-  const at = new Date(raw)
-  if (Number.isNaN(at.getTime())) return '—'
-  return at.toLocaleTimeString('zh-CN', { hour12: false })
-})
-const tx = computed(() => system.value.txKBs ?? 0)
-const freezeRecent = computed(() => status.value.freezeRecent ?? 0)
+
+const rangeLabel = computed(() => ({ '1h': '近 1 小时', '6h': '近 6 小时', '24h': '近 24 小时' }[range.value]))
+
+// 卡片目录。顺序即展示顺序，small 表示数值较长、用小字号。
+const catalog = computed(() => [
+  { key: 'sessions', label: '活动会话', value: `${sessions.value} / ${maxSessions.value}` },
+  { key: 'store', label: '凭据库条目', value: `${store.value.entries ?? 0} / ${store.value.maxEntries ?? '-'}` },
+  { key: 'expiring', label: '即将过期', value: store.value.expiringSoon ?? 0, warn: (store.value.expiringSoon || 0) > 0 },
+  { key: 'requests', label: `${rangeLabel.value}请求`, value: total.value, sub: `${errors.value} 个异常` },
+  { key: 'qps', label: '平均 QPS', value: qps.value.toFixed(2) + ' /s', sub: `按${rangeLabel.value}折算` },
+  { key: 'errorRate', label: '错误率', value: errorRate.value.toFixed(1) + '%', warn: errorRate.value >= 20 },
+  { key: 'p95', label: 'p95 延迟', value: `${latency.value.p95 ?? 0} ms` },
+  { key: 'p50', label: 'p50 延迟', value: `${latency.value.p50 ?? 0} ms` },
+  { key: 'latencyMax', label: '最大延迟', value: `${latency.value.max ?? 0} ms` },
+  { key: 'nodes', label: '在线节点', value: `${onlineNodes.value} / ${nodes.value.length}` },
+  { key: 'tunnel', label: '隧道正常', value: tunnelNodes.value, warn: tunnelNodes.value < onlineNodes.value },
+  { key: 'inflight', label: '在途请求', value: `${limiter.value.inFlight ?? 0} / ${limiter.value.maxInFlight ?? '-'}` },
+  { key: 'rejected', label: '被限流拒绝', value: limiter.value.rejected ?? 0, warn: (limiter.value.rejected || 0) > 0 },
+  { key: 'flagged', label: '需重登', value: metrics.value.flagged ?? 0, warn: (metrics.value.flagged || 0) > 0 },
+  { key: 'suspected', label: '会话状态', value: metrics.value.suspected ? '多次需重登' : '正常', warn: !!metrics.value.suspected, small: true },
+  {
+    key: 'freeze',
+    label: '最近一次被冻结',
+    value: status.value.freezeLast ? status.value.freezeLast.slice(5) : '无记录',
+    sub: freezeRecent.value > 0 ? `出口 ${status.value.freezeLastNode || '本机'}，近 1 小时 ${freezeRecent.value} 次` : '近 1 小时没有命中',
+    warn: freezeRecent.value > 0,
+    small: true
+  },
+  { key: 'cpu', label: 'CPU', value: cpu.value == null ? '不支持' : cpu.value.toFixed(0) + '%', warn: cpu.value >= 80 },
+  { key: 'mem', label: '内存', value: memPct.value == null ? '不支持' : memPct.value.toFixed(0) + '%', warn: memPct.value >= 85 },
+  { key: 'net', label: '入站 / 出站', value: `${(system.value.rxKBs ?? 0).toFixed(0)} / ${(system.value.txKBs ?? 0).toFixed(0)} KB/s`, small: true },
+  { key: 'storeWrite', label: '凭据库写入', value: lastSave.value, sub: storeSize.value, small: true },
+  { key: 'encrypted', label: '凭据存储', value: store.value.encrypted ? 'AES-GCM' : '明文', warn: !store.value.encrypted, small: true },
+  { key: 'uptime', label: '运行时长', value: status.value.uptime || '-', small: true }
+])
+
+const DEFAULT_CARDS = catalog.value.map((c) => c.key)
+
+const visibleKeys = ref(DEFAULT_CARDS)
+try {
+  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null')
+  if (Array.isArray(saved) && saved.length) visibleKeys.value = saved
+} catch {
+  /* 本地存储损坏就回默认 */
+}
+
+watch(visibleKeys, (value) => {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(value))
+}, { deep: true })
+
+const visibleCards = computed(() => catalog.value.filter((c) => visibleKeys.value.includes(c.key)))
+
+function resetCards() {
+  visibleKeys.value = [...DEFAULT_CARDS]
+}
 
 async function load() {
   try {
@@ -91,94 +152,34 @@ function outcomeLabel(value) {
       class="mb"
       :title="`最近一小时命中冻结页 ${freezeRecent} 次，最后一次 ${status.freezeLast || ''}，出口 ${status.freezeLastNode || '本机'}`"
     />
+    <el-alert v-if="storeError" type="error" show-icon :closable="false" class="mb" :title="'凭据库写入失败：' + storeError" />
     <el-alert v-if="error" type="warning" show-icon :closable="false" class="mb" :title="error" />
-    <el-alert v-if="storeError" type="error" show-icon :closable="false" class="mb"
-              :title="'凭据库写入失败：' + storeError" />
 
-    <div class="card-grid">
-      <div class="stat">
-        <div class="stat-label">活动会话</div>
-        <div class="stat-value">{{ sessions }} <span class="muted">/ {{ maxSessions }}</span></div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">凭据库条目</div>
-        <div class="stat-value">{{ store.entries ?? 0 }} <span class="muted">/ {{ store.maxEntries ?? '-' }}</span></div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">即将过期</div>
-        <div class="stat-value" :class="{ warn: (store.expiringSoon || 0) > 0 }">{{ store.expiringSoon ?? 0 }}</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">请求总数</div>
-        <div class="stat-value">{{ total }}</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">错误率</div>
-        <div class="stat-value" :class="{ warn: errorRate >= 20 }">{{ errorRate.toFixed(1) }}%</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">p95 耗时</div>
-        <div class="stat-value">{{ p95 }} ms</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">凭据存储</div>
-        <div class="stat-value" style="font-size: 16px">{{ store.encrypted ? 'AES-GCM' : '明文' }}</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">运行时长</div>
-        <div class="stat-value" style="font-size: 16px">{{ status.uptime || '-' }}</div>
-      </div>
+    <div class="toolbar">
+      <span class="muted">共 {{ visibleCards.length }} / {{ catalog.length }} 张卡片</span>
+      <span style="flex: 1" />
+      <el-popover placement="bottom-end" :width="260" trigger="click">
+        <template #reference>
+          <el-button size="small">自定义卡片</el-button>
+        </template>
+        <div class="picker">
+          <el-checkbox-group v-model="visibleKeys">
+            <el-checkbox v-for="card in catalog" :key="card.key" :value="card.key" class="picker-item">
+              {{ card.label }}
+            </el-checkbox>
+          </el-checkbox-group>
+          <div class="picker-footer">
+            <el-button size="small" link @click="resetCards">恢复默认</el-button>
+          </div>
+        </div>
+      </el-popover>
     </div>
 
-    <div class="card-grid mt">
-      <div class="stat">
-        <div class="stat-label">在线节点</div>
-        <div class="stat-value">{{ onlineNodes }} <span class="muted">/ {{ nodes.length }}</span></div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">隧道正常</div>
-        <div class="stat-value" :class="{ warn: tunnelNodes < onlineNodes }">{{ tunnelNodes }}</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">在途请求</div>
-        <div class="stat-value">{{ limiter.inFlight ?? 0 }} <span class="muted">/ {{ limiter.maxInFlight ?? '-' }}</span></div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">被限流拒绝</div>
-        <div class="stat-value" :class="{ warn: (limiter.rejected || 0) > 0 }">{{ limiter.rejected ?? 0 }}</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">p50 延迟</div>
-        <div class="stat-value">{{ latency.p50 ?? 0 }} ms</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">最大延迟</div>
-        <div class="stat-value">{{ latency.max ?? 0 }} ms</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">需重登</div>
-        <div class="stat-value" :class="{ warn: flagged > 0 }">{{ flagged }}</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">会话状态</div>
-        <div class="stat-value" style="font-size: 16px" :class="{ warn: suspected }">{{ suspected ? '多次需重登' : '正常' }}</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">CPU</div>
-        <div class="stat-value" :class="{ warn: cpu >= 80 }">{{ cpu == null ? '不支持' : cpu.toFixed(0) + '%' }}</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">内存</div>
-        <div class="stat-value" :class="{ warn: memPct >= 85 }">{{ memPct == null ? '不支持' : memPct.toFixed(0) + '%' }}</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">入站 / 出站</div>
-        <div class="stat-value" style="font-size: 16px">{{ rx.toFixed(0) }} / {{ tx.toFixed(0) }} KB/s</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">凭据库写入</div>
-        <div class="stat-value" style="font-size: 16px">{{ lastSave }}</div>
-        <div class="muted" v-if="storeSize">{{ storeSize }}</div>
+    <div class="card-grid">
+      <div v-for="card in visibleCards" :key="card.key" class="stat">
+        <div class="stat-label">{{ card.label }}</div>
+        <div class="stat-value" :class="{ warn: card.warn }" :style="card.small ? 'font-size: 16px' : ''">{{ card.value }}</div>
+        <div v-if="card.sub" class="muted">{{ card.sub }}</div>
       </div>
     </div>
 
@@ -230,14 +231,10 @@ function outcomeLabel(value) {
     </el-row>
 
     <el-card shadow="never" class="mt">
-      <template #header>
-        <div class="toolbar" style="margin: 0">
-          <span>最近异常</span>
-        </div>
-      </template>
+      <template #header>最近异常</template>
       <el-table :data="events.slice(0, 50)" size="small" empty-text="最近没有异常">
         <el-table-column prop="at" label="时间" width="90" />
-        <el-table-column prop="account" label="学号" width="130">
+        <el-table-column label="学号" width="130">
           <template #default="{ row }">{{ row.account || '—' }}</template>
         </el-table-column>
         <el-table-column prop="host" label="目标" min-width="170" show-overflow-tooltip />
@@ -270,4 +267,6 @@ function outcomeLabel(value) {
 <style scoped>
 .mb { margin-bottom: 12px; }
 .mt { margin-top: 16px; }
+.picker-item { display: flex; margin: 0 0 6px; }
+.picker-footer { border-top: 1px solid #ebeef5; padding-top: 8px; margin-top: 4px; text-align: right; }
 </style>
