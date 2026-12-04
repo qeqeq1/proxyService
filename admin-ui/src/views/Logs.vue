@@ -1,5 +1,6 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
 import { usePolling } from '../usePolling'
@@ -9,6 +10,8 @@ const requests = ref([])
 const events = ref([])
 const freezes = ref([])
 const error = ref('')
+const route = useRoute()
+const drawer = ref({ visible: false, row: null, kind: 'requests' })
 
 // 筛选：出口、状态段、关键词（目标、路径、学号、错误文本）。
 const nodeFilter = ref('')
@@ -41,6 +44,51 @@ function match(row) {
 
 const filteredRequests = computed(() => requests.value.filter(match))
 const filteredEvents = computed(() => events.value.filter(match))
+
+// 从仪表盘或会话页跳过来时带上查询参数：?tab=freezes&q=学号。
+watch(
+  () => route.query,
+  (query) => {
+    if (query.tab) tab.value = String(query.tab)
+    if (query.q !== undefined) keyword.value = String(query.q)
+  },
+  { immediate: true }
+)
+
+function openRow(row, kind) {
+  drawer.value = { visible: true, row, kind }
+}
+
+function openFreezeBody(row) {
+  window.open('/__admin__/api/freezes/body?id=' + encodeURIComponent(row.id), '_blank', 'noopener')
+}
+
+function filterByAccount(account) {
+  if (!account) return
+  keyword.value = account
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success('已复制')
+  } catch {
+    ElMessage.warning('复制失败，请手动选择')
+  }
+}
+
+const drawerRows = computed(() => {
+  const row = drawer.value.row
+  if (!row) return []
+  const labels = {
+    at: '时间', account: '学号', host: '目标', path: '路径', node: '出口', status: '状态',
+    millis: '耗时(ms)', outcome: '类型', error: '错误', nodeId: '节点', remoteIp: '来源 IP',
+    size: '大小(字节)', id: '编号'
+  }
+  return Object.entries(row)
+    .filter(([key]) => labels[key])
+    .map(([key, value]) => ({ label: labels[key], value: value === '' || value == null ? '—' : String(value) }))
+})
 
 async function load() {
   try {
@@ -94,10 +142,14 @@ async function clearFreezes() {
       </div>
       <el-tabs v-model="tab">
         <el-tab-pane :label="`最近请求 ${requests.length}`" name="requests">
-          <el-table :data="filteredRequests" size="small" empty-text="没有匹配的请求">
+          <el-table :data="filteredRequests" size="small" empty-text="没有匹配的请求" row-class-name="clickable-row"
+                    @row-click="(row) => openRow(row, 'requests')">
             <el-table-column prop="at" label="时间" width="90" />
             <el-table-column label="学号" width="130">
-              <template #default="{ row }">{{ row.account || '—' }}</template>
+              <template #default="{ row }">
+                <span v-if="row.account" class="link" @click.stop="filterByAccount(row.account)">{{ row.account }}</span>
+                <span v-else class="muted">—</span>
+              </template>
             </el-table-column>
             <el-table-column prop="host" label="目标" min-width="170" show-overflow-tooltip />
             <el-table-column prop="path" label="路径" min-width="220" show-overflow-tooltip>
@@ -122,7 +174,8 @@ async function clearFreezes() {
         </el-tab-pane>
 
         <el-tab-pane :label="`最近异常 ${events.length}`" name="events">
-          <el-table :data="filteredEvents" size="small" empty-text="没有匹配的异常">
+          <el-table :data="filteredEvents" size="small" empty-text="没有匹配的异常" row-class-name="clickable-row"
+                    @row-click="(row) => openRow(row, 'events')">
             <el-table-column prop="at" label="时间" width="90" />
             <el-table-column label="学号" width="130">
               <template #default="{ row }">{{ row.account || '—' }}</template>
@@ -156,7 +209,8 @@ async function clearFreezes() {
             <span style="flex: 1" />
             <el-button size="small" type="danger" plain @click="clearFreezes">清空</el-button>
           </div>
-          <el-table :data="freezes" size="small" empty-text="还没有冻结记录">
+          <el-table :data="freezes" size="small" empty-text="还没有冻结记录" row-class-name="clickable-row"
+                    @row-click="openFreezeBody">
             <el-table-column prop="at" label="时间" width="160" />
             <el-table-column label="学号" width="130">
               <template #default="{ row }">{{ row.account || '—' }}</template>
@@ -181,9 +235,23 @@ async function clearFreezes() {
         </el-tab-pane>
       </el-tabs>
     </el-card>
+
+    <el-drawer v-model="drawer.visible" title="请求详情" size="420px">
+      <el-descriptions :column="1" size="small" border>
+        <el-descriptions-item v-for="item in drawerRows" :key="item.label" :label="item.label">
+          <span class="mono" style="word-break: break-all">{{ item.value }}</span>
+        </el-descriptions-item>
+      </el-descriptions>
+      <div style="margin-top: 12px" v-if="drawer.row && drawer.row.error">
+        <el-button size="small" @click="copyText(drawer.row.error)">复制错误文本</el-button>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
 <style scoped>
 .mb { margin-bottom: 12px; }
+.link { color: #409eff; cursor: pointer; }
+.link:hover { text-decoration: underline; }
+:deep(.clickable-row) { cursor: pointer; }
 </style>

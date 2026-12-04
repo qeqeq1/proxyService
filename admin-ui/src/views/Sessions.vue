@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
 import { usePolling } from '../usePolling'
@@ -8,6 +9,7 @@ const rows = ref([])
 const keyword = ref('')
 const onlyLogged = ref(false)
 const error = ref('')
+const router = useRouter()
 
 async function load() {
   try {
@@ -81,7 +83,8 @@ function idle(seconds) {
       <el-table :data="filtered" size="small" empty-text="没有匹配的会话">
         <el-table-column label="学号 / 会话" width="180">
           <template #default="{ row }">
-            <div>{{ row.account || '—' }}</div>
+            <div v-if="row.account" class="link" @click="router.push({ path: '/logs', query: { q: row.account } })">{{ row.account }}</div>
+            <div v-else>—</div>
             <div class="muted mono">{{ row.id }}</div>
           </template>
         </el-table-column>
@@ -118,4 +121,6 @@ function idle(seconds) {
 
 <style scoped>
 .mb { margin-bottom: 12px; }
+.link { color: #409eff; cursor: pointer; }
+.link:hover { text-decoration: underline; }
 </style>

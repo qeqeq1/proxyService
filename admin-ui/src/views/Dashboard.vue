@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { api } from '../api'
 import { usePolling } from '../usePolling'
 import LineChart from '../components/LineChart.vue'
@@ -9,6 +10,7 @@ const metrics = ref({})
 const system = ref({})
 const nodes = ref([])
 const range = ref('1h')
+const router = useRouter()
 const error = ref('')
 
 const RANGE_SECONDS = { '1h': 3600, '6h': 21600, '24h': 86400 }
@@ -60,7 +62,7 @@ const rangeLabel = computed(() => ({ '1h': '近 1 小时', '6h': '近 6 小时',
 
 // 卡片目录。顺序即展示顺序，small 表示数值较长、用小字号。
 const catalog = computed(() => [
-  { key: 'sessions', label: '活动会话', value: `${sessions.value} / ${maxSessions.value}` },
+  { key: 'sessions', label: '活动会话', value: `${sessions.value} / ${maxSessions.value}`, to: '/sessions' },
   { key: 'store', label: '凭据库条目', value: `${store.value.entries ?? 0} / ${store.value.maxEntries ?? '-'}` },
   { key: 'expiring', label: '即将过期', value: store.value.expiringSoon ?? 0, warn: (store.value.expiringSoon || 0) > 0 },
   { key: 'requests', label: `${rangeLabel.value}请求`, value: total.value, sub: `${errors.value} 个异常` },
@@ -69,8 +71,8 @@ const catalog = computed(() => [
   { key: 'p95', label: 'p95 延迟', value: `${latency.value.p95 ?? 0} ms` },
   { key: 'p50', label: 'p50 延迟', value: `${latency.value.p50 ?? 0} ms` },
   { key: 'latencyMax', label: '最大延迟', value: `${latency.value.max ?? 0} ms` },
-  { key: 'nodes', label: '在线节点', value: `${onlineNodes.value} / ${nodes.value.length}` },
-  { key: 'tunnel', label: '隧道正常', value: tunnelNodes.value, warn: tunnelNodes.value < onlineNodes.value },
+  { key: 'nodes', label: '在线节点', value: `${onlineNodes.value} / ${nodes.value.length}`, to: '/nodes' },
+  { key: 'tunnel', label: '隧道正常', value: tunnelNodes.value, warn: tunnelNodes.value < onlineNodes.value, to: '/nodes' },
   { key: 'inflight', label: '在途请求', value: `${limiter.value.inFlight ?? 0} / ${limiter.value.maxInFlight ?? '-'}` },
   { key: 'rejected', label: '被限流拒绝', value: limiter.value.rejected ?? 0, warn: (limiter.value.rejected || 0) > 0 },
   { key: 'flagged', label: '需重登', value: metrics.value.flagged ?? 0, warn: (metrics.value.flagged || 0) > 0 },
@@ -81,7 +83,8 @@ const catalog = computed(() => [
     value: status.value.freezeLast ? status.value.freezeLast.slice(5) : '无记录',
     sub: freezeRecent.value > 0 ? `出口 ${status.value.freezeLastNode || '本机'}，近 1 小时 ${freezeRecent.value} 次` : '近 1 小时没有命中',
     warn: freezeRecent.value > 0,
-    small: true
+    small: true,
+    to: '/logs?tab=freezes'
   },
   { key: 'cpu', label: 'CPU', value: cpu.value == null ? '不支持' : cpu.value.toFixed(0) + '%', warn: cpu.value >= 80 },
   { key: 'mem', label: '内存', value: memPct.value == null ? '不支持' : memPct.value.toFixed(0) + '%', warn: memPct.value >= 85 },
@@ -150,7 +153,9 @@ function outcomeLabel(value) {
       show-icon
       :closable="false"
       class="mb"
-      :title="`最近一小时命中冻结页 ${freezeRecent} 次，最后一次 ${status.freezeLast || ''}，出口 ${status.freezeLastNode || '本机'}`"
+      :title="`最近一小时命中冻结页 ${freezeRecent} 次，最后一次 ${status.freezeLast || ''}，出口 ${status.freezeLastNode || '本机'}，点击查看记录`"
+      style="cursor: pointer"
+      @click="router.push('/logs?tab=freezes')"
     />
     <el-alert v-if="storeError" type="error" show-icon :closable="false" class="mb" :title="'凭据库写入失败：' + storeError" />
     <el-alert v-if="error" type="warning" show-icon :closable="false" class="mb" :title="error" />
@@ -176,7 +181,8 @@ function outcomeLabel(value) {
     </div>
 
     <div class="card-grid">
-      <div v-for="card in visibleCards" :key="card.key" class="stat">
+      <div v-for="card in visibleCards" :key="card.key" class="stat"
+           :class="{ clickable: card.to }" @click="card.to && router.push(card.to)">
         <div class="stat-label">{{ card.label }}</div>
         <div class="stat-value" :class="{ warn: card.warn }" :style="card.small ? 'font-size: 16px' : ''">{{ card.value }}</div>
         <div v-if="card.sub" class="muted">{{ card.sub }}</div>
@@ -269,4 +275,6 @@ function outcomeLabel(value) {
 .mt { margin-top: 16px; }
 .picker-item { display: flex; margin: 0 0 6px; }
 .picker-footer { border-top: 1px solid #ebeef5; padding-top: 8px; margin-top: 4px; text-align: right; }
+.clickable { cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+.clickable:hover { border-color: #409eff; box-shadow: 0 2px 8px rgba(64, 158, 255, .15); }
 </style>
