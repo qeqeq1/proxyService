@@ -143,7 +143,7 @@ const summary = computed(() => `共 ${total.value} 条`)
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="pageSize"
-          :page-sizes="[20, 50, 100, 200]"
+          :page-sizes="[20, 50, 200]"
           :total="total"
           layout="total, sizes, prev, pager, next"
           background
