@@ -64,7 +64,7 @@ func (s *proxyServer) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/__admin__/api/update/apply", s.handleAdminUpdateApply)
 	mux.HandleFunc("/__admin__/api/freezes/body", s.handleAdminFreezeBody)
 	mux.HandleFunc("/__admin__/login", s.handleAdminLogin)
-	mux.HandleFunc("/__admin__/assets/", s.handleAdminAsset)
+	mux.HandleFunc("/__admin__/ui/", s.handleAdminUIAsset)
 	mux.HandleFunc("/__admin__/logout", s.handleAdminLogout)
 }
 
@@ -84,7 +84,15 @@ func (s *proxyServer) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write([]byte(adminPageHTML))
+	page, err := adminPageHTML()
+	if err != nil {
+		http.Error(w, "后台页面缺失，请检查编译产物", http.StatusInternalServerError)
+		return
+	}
+	// 入口不缓存：升级后打开就是新版本；静态资源文件名带哈希，可以长缓存。
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(page)
 }
 
 func (s *proxyServer) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
