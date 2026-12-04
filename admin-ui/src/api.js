@@ -46,5 +46,7 @@ export const api = {
   allowlistAction: (action, value) => post('allowlist', { action, value }),
   saveSettings: (payload) => post('settings', payload),
   clearFreezes: () => post('freezes'),
-  saveCredentials: (payload) => post('credentials', payload)
+  saveCredentials: (payload) => post('credentials', payload),
+  checkUpdate: () => post('update/check'),
+  applyUpdate: (target, expected) => post('update/apply', { target, expected })
 }

@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { api } from '../api'
 import { usePolling } from '../usePolling'
+import LineChart from '../components/LineChart.vue'
 
 const status = ref({})
 const metrics = ref({})
@@ -16,6 +17,9 @@ const errors = computed(() => metrics.value.totalErrors ?? 0)
 const errorRate = computed(() => (total.value > 0 ? (errors.value * 100) / total.value : 0))
 const p95 = computed(() => metrics.value.latency?.p95 ?? 0)
 const events = computed(() => metrics.value.events || [])
+const series = computed(() => metrics.value.series || [])
+const targets = computed(() => metrics.value.targets || [])
+const outcomes = computed(() => Object.entries(metrics.value.outcomes || {}).sort((a, b) => b[1] - a[1]))
 const freezeRecent = computed(() => status.value.freezeRecent ?? 0)
 
 async function load() {
@@ -97,13 +101,54 @@ function outcomeLabel(value) {
     <el-card shadow="never" class="mt">
       <template #header>
         <div class="toolbar" style="margin: 0">
-          <span>最近异常</span>
-          <span class="spacer" style="flex: 1" />
+          <span>请求趋势</span>
+          <span style="flex: 1" />
           <el-radio-group v-model="range" size="small" @change="load">
             <el-radio-button value="1h">1 小时</el-radio-button>
             <el-radio-button value="6h">6 小时</el-radio-button>
             <el-radio-button value="24h">24 小时</el-radio-button>
           </el-radio-group>
+        </div>
+      </template>
+      <LineChart :points="series" :height="160" />
+    </el-card>
+
+    <el-row :gutter="12" class="mt">
+      <el-col :md="14" :xs="24">
+        <el-card shadow="never">
+          <template #header>上游目标</template>
+          <el-table :data="targets" size="small" empty-text="还没有数据">
+            <el-table-column prop="host" label="目标" min-width="180" show-overflow-tooltip />
+            <el-table-column prop="requests" label="请求" width="90" />
+            <el-table-column prop="errors" label="异常" width="90" />
+            <el-table-column label="需重登" width="90">
+              <template #default="{ row }">{{ row.flagged || 0 }}</template>
+            </el-table-column>
+            <el-table-column label="最后状态" width="100">
+              <template #default="{ row }">{{ row.lastStatus || '—' }}</template>
+            </el-table-column>
+          </el-table>
+        </el-card>
+      </el-col>
+      <el-col :md="10" :xs="24">
+        <el-card shadow="never">
+          <template #header>异常分类</template>
+          <el-table :data="outcomes" size="small" empty-text="还没有数据">
+            <el-table-column label="类型" min-width="140">
+              <template #default="{ row }">{{ outcomeLabel(row[0]) }}</template>
+            </el-table-column>
+            <el-table-column label="次数" width="100">
+              <template #default="{ row }">{{ row[1] }}</template>
+            </el-table-column>
+          </el-table>
+        </el-card>
+      </el-col>
+    </el-row>
+
+    <el-card shadow="never" class="mt">
+      <template #header>
+        <div class="toolbar" style="margin: 0">
+          <span>最近异常</span>
         </div>
       </template>
       <el-table :data="events.slice(0, 50)" size="small" empty-text="最近没有异常">

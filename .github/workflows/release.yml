@@ -14,6 +14,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 后台前端是 Vue，必须先构建再 go build，否则嵌进二进制的是旧产物。
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: admin-ui/package-lock.json
+
+      - name: Build admin UI
+        run: |
+          cd admin-ui
+          npm ci
+          npm run build
+          rm -rf ../assets/admin/ui
+          mkdir -p ../assets/admin/ui
+          cp -r dist/* ../assets/admin/ui/
+
       - uses: actions/setup-go@v5
         with:
           go-version: "1.22"

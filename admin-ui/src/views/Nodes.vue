@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
 import { usePolling } from '../usePolling'
@@ -11,6 +11,23 @@ const createForm = ref({ id: '', name: '' })
 const tokenDialog = ref({ visible: false, id: '', command: '' })
 
 const version = ref('')
+const stateFilter = ref('')
+const keyword = ref('')
+
+const filtered = computed(() => {
+  const key = keyword.value.trim().toLowerCase()
+  return rows.value.filter((row) => {
+    if (stateFilter.value) {
+      const tag = stateTag(row).label
+      if (stateFilter.value === 'disabled' && !tag.includes('已禁用')) return false
+      if (stateFilter.value === 'offline' && !tag.includes('未上线')) return false
+      if (stateFilter.value === 'broken' && !tag.includes('隧道断开')) return false
+      if (stateFilter.value === 'healthy' && tag !== '正常' && !tag.includes('降级')) return false
+    }
+    if (!key) return true
+    return [row.id, row.name, row.publicIp, row.version].some((v) => (v || '').toLowerCase().includes(key))
+  })
+})
 
 async function load() {
   try {
@@ -121,11 +138,18 @@ function hostLine(row) {
     <el-alert v-if="error" type="warning" show-icon :closable="false" class="mb" :title="error" />
     <div class="toolbar">
       <el-button type="primary" @click="creating = true">添加节点</el-button>
+      <el-select v-model="stateFilter" placeholder="全部状态" clearable style="width: 140px">
+        <el-option label="正常" value="healthy" />
+        <el-option label="已禁用" value="disabled" />
+        <el-option label="未上线" value="offline" />
+        <el-option label="隧道断开" value="broken" />
+      </el-select>
+      <el-input v-model="keyword" placeholder="节点 ID、名称、出口 IP 或版本" clearable style="width: 260px" />
       <span class="muted">隧道断开表示心跳正常但数据面未建立，请求会退回 controller 直连</span>
     </div>
 
     <el-card shadow="never">
-      <el-table :data="rows" size="small" empty-text="还没有添加节点">
+      <el-table :data="filtered" size="small" empty-text="没有匹配的节点">
         <el-table-column prop="id" label="节点" width="130" fixed>
           <template #default="{ row }"><span class="mono">{{ row.id }}</span></template>
         </el-table-column>

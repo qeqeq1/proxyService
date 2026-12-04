@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
 import { usePolling } from '../usePolling'
@@ -9,6 +9,38 @@ const requests = ref([])
 const events = ref([])
 const freezes = ref([])
 const error = ref('')
+
+// 筛选：出口、状态段、关键词（目标、路径、学号、错误文本）。
+const nodeFilter = ref('')
+const statusFilter = ref('')
+const keyword = ref('')
+
+const nodeOptions = computed(() => {
+  const set = new Set()
+  for (const row of [...requests.value, ...events.value]) {
+    set.add(row.node || '本机')
+  }
+  return [...set].sort()
+})
+
+function statusBucket(status) {
+  if (!status) return 'none'
+  if (status < 300) return '2xx'
+  if (status < 400) return '3xx'
+  if (status < 500) return '4xx'
+  return '5xx'
+}
+
+function match(row) {
+  if (nodeFilter.value && (row.node || '本机') !== nodeFilter.value) return false
+  if (statusFilter.value && statusBucket(row.status) !== statusFilter.value) return false
+  const key = keyword.value.trim().toLowerCase()
+  if (!key) return true
+  return [row.account, row.host, row.path, row.error].some((v) => (v || '').toLowerCase().includes(key))
+}
+
+const filteredRequests = computed(() => requests.value.filter(match))
+const filteredEvents = computed(() => events.value.filter(match))
 
 async function load() {
   try {
@@ -44,9 +76,25 @@ async function clearFreezes() {
   <div class="page">
     <el-alert v-if="error" type="warning" show-icon :closable="false" class="mb" :title="error" />
     <el-card shadow="never">
+      <div class="toolbar">
+        <el-select v-model="nodeFilter" placeholder="全部出口" clearable style="width: 160px">
+          <el-option v-for="node in nodeOptions" :key="node" :label="node" :value="node" />
+        </el-select>
+        <el-select v-model="statusFilter" placeholder="全部状态" clearable style="width: 140px">
+          <el-option label="2xx" value="2xx" />
+          <el-option label="3xx" value="3xx" />
+          <el-option label="4xx" value="4xx" />
+          <el-option label="5xx" value="5xx" />
+          <el-option label="无状态" value="none" />
+        </el-select>
+        <el-input v-model="keyword" placeholder="学号、目标、路径或错误文本" clearable style="width: 280px" />
+        <span class="muted" v-if="tab !== 'freezes'">
+          匹配 {{ tab === 'requests' ? filteredRequests.length : filteredEvents.length }} 条
+        </span>
+      </div>
       <el-tabs v-model="tab">
         <el-tab-pane :label="`最近请求 ${requests.length}`" name="requests">
-          <el-table :data="requests" size="small" empty-text="还没有请求">
+          <el-table :data="filteredRequests" size="small" empty-text="没有匹配的请求">
             <el-table-column prop="at" label="时间" width="90" />
             <el-table-column label="学号" width="130">
               <template #default="{ row }">{{ row.account || '—' }}</template>
@@ -74,7 +122,7 @@ async function clearFreezes() {
         </el-tab-pane>
 
         <el-tab-pane :label="`最近异常 ${events.length}`" name="events">
-          <el-table :data="events" size="small" empty-text="最近没有异常">
+          <el-table :data="filteredEvents" size="small" empty-text="没有匹配的异常">
             <el-table-column prop="at" label="时间" width="90" />
             <el-table-column label="学号" width="130">
               <template #default="{ row }">{{ row.account || '—' }}</template>
@@ -123,6 +171,11 @@ async function clearFreezes() {
             <el-table-column prop="status" label="状态" width="70" />
             <el-table-column label="大小" width="90">
               <template #default="{ row }">{{ Math.round((row.size || 0) / 1024) }} KB</template>
+            </el-table-column>
+            <el-table-column label="操作" width="100">
+              <template #default="{ row }">
+                <a class="mono" :href="`/__admin__/api/freezes/body?id=${encodeURIComponent(row.id)}`" target="_blank" rel="noopener">查看原文</a>
+              </template>
             </el-table-column>
           </el-table>
         </el-tab-pane>

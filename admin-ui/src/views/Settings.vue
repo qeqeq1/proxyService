@@ -1,6 +1,6 @@
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
 
 const form = reactive({
@@ -18,6 +18,9 @@ const form = reactive({
 })
 const readOnly = ref({})
 const credential = reactive({ currentPassword: '', username: '', password: '' })
+const update = ref({ current: '', latest: '', hasUpdate: false, publishedAt: '', notes: '', error: '' })
+const checking = ref(false)
+const applying = ref('')
 const error = ref('')
 
 async function load() {
@@ -35,6 +38,7 @@ async function load() {
     form.nodeBurst = data.nodeBurst || 0
     form.queueMaxWaitMs = data.queueMaxWaitMs || 0
     readOnly.value = data.readOnly || {}
+    update.value = (await api.update()) || {}
     error.value = ''
   } catch (e) {
     error.value = e.message
@@ -50,6 +54,39 @@ async function save(payload, label) {
     load()
   } catch (e) {
     ElMessage.error(e.message)
+  }
+}
+
+async function checkUpdate() {
+  checking.value = true
+  try {
+    update.value = await api.checkUpdate()
+    if (update.value.error) ElMessage.warning(update.value.error)
+    else if (update.value.hasUpdate) ElMessage.success(`发现新版本 ${update.value.latest}`)
+    else ElMessage.success('已经是最新版本')
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    checking.value = false
+  }
+}
+
+async function applyUpdate(target) {
+  const label = target === 'controller' ? 'controller' : 'agent 包'
+  try {
+    await ElMessageBox.confirm(`确认更新${label}到 ${update.value.latest || '最新版本'}？更新期间服务可能短暂不可用。`, '确认更新', { type: 'warning' })
+  } catch {
+    return
+  }
+  applying.value = target
+  try {
+    const result = await api.applyUpdate(target, update.value.latest)
+    ElMessage.success(result.message || '已更新')
+  } catch (e) {
+    // controller 更新会重启进程，请求可能直接断开，不当成失败处理。
+    ElMessage.warning(target === 'controller' ? '已提交，服务可能正在重启' : e.message)
+  } finally {
+    applying.value = ''
   }
 }
 
@@ -123,6 +160,26 @@ async function saveCredentials() {
         <el-descriptions-item label="排队上限">{{ readOnly.queueMaxWait || '-' }}</el-descriptions-item>
         <el-descriptions-item label="配置文件">{{ readOnly.configPath || '-' }}</el-descriptions-item>
       </el-descriptions>
+    </el-card>
+
+    <el-card shadow="never" class="mb">
+      <template #header>
+        <div class="toolbar" style="margin: 0">
+          <span>版本与更新</span>
+          <span style="flex: 1" />
+          <el-button size="small" :loading="checking" @click="checkUpdate">检查更新</el-button>
+        </div>
+      </template>
+      <el-descriptions :column="3" size="small" border>
+        <el-descriptions-item label="当前版本">{{ update.current || readOnly.version || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="最新版本">{{ update.latest || '尚未检查' }}</el-descriptions-item>
+        <el-descriptions-item label="发布时间">{{ update.publishedAt || '-' }}</el-descriptions-item>
+      </el-descriptions>
+      <div class="toolbar" style="margin-top: 12px">
+        <el-button :disabled="!update.hasUpdate" :loading="applying === 'agent'" @click="applyUpdate('agent')">更新 agent 包</el-button>
+        <el-button type="primary" :disabled="!update.hasUpdate" :loading="applying === 'controller'" @click="applyUpdate('controller')">更新 controller</el-button>
+        <span class="muted">更新会下载 GitHub 产物并校验签名，controller 更新完成后服务会重启</span>
+      </div>
     </el-card>
 
     <el-card shadow="never">
