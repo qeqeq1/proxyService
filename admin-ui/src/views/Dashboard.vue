@@ -13,7 +13,25 @@ const range = ref('1h')
 const router = useRouter()
 const error = ref('')
 
-const RANGE_SECONDS = { '1h': 3600, '6h': 21600, '24h': 86400 }
+const RANGE_SECONDS = {
+  '30m': 1800,
+  '1h': 3600,
+  '6h': 21600,
+  '12h': 43200,
+  '24h': 86400,
+  '3d': 259200,
+  '7d': 604800
+}
+const RANGE_LABELS = {
+  '30m': '近 30 分钟',
+  '1h': '近 1 小时',
+  '6h': '近 6 小时',
+  '12h': '近 12 小时',
+  '24h': '近 24 小时',
+  '3d': '近 3 天',
+  '7d': '近 7 天'
+}
+const RANGE_KEYS = Object.keys(RANGE_LABELS)
 const STORAGE_KEY = 'admin.dashboard.cards'
 
 const sessions = computed(() => status.value.sessions ?? 0)
@@ -58,7 +76,11 @@ const storeSize = computed(() => {
   return bytes > 1024 * 1024 ? (bytes / 1024 / 1024).toFixed(1) + ' MB' : Math.round(bytes / 1024) + ' KB'
 })
 
-const rangeLabel = computed(() => ({ '1h': '近 1 小时', '6h': '近 6 小时', '24h': '近 24 小时' }[range.value]))
+const rangeLabel = computed(() => RANGE_LABELS[range.value] || '近 1 小时')
+
+// 明细表用同一份 series，按时刻倒序，最新的在最上面。
+const detailOpen = ref(false)
+const seriesDesc = computed(() => [...series.value].reverse())
 
 // 卡片目录。顺序即展示顺序，small 表示数值较长、用小字号。
 const catalog = computed(() => [
@@ -194,14 +216,34 @@ function outcomeLabel(value) {
         <div class="toolbar" style="margin: 0">
           <span>请求趋势</span>
           <span style="flex: 1" />
-          <el-radio-group v-model="range" size="small" @change="load">
-            <el-radio-button value="1h">1 小时</el-radio-button>
-            <el-radio-button value="6h">6 小时</el-radio-button>
-            <el-radio-button value="24h">24 小时</el-radio-button>
+          <el-radio-group v-model="range" size="small" class="range-switch" @change="load">
+            <el-radio-button v-for="key in RANGE_KEYS" :key="key" :value="key">
+              {{ RANGE_LABELS[key].replace('近 ', '') }}
+            </el-radio-button>
           </el-radio-group>
+          <el-button size="small" link @click="detailOpen = !detailOpen">
+            {{ detailOpen ? '收起明细' : '明细' }}
+          </el-button>
         </div>
       </template>
-      <LineChart :points="series" :height="160" />
+      <LineChart :points="series" :height="170" />
+      <el-collapse-transition>
+        <div v-show="detailOpen" class="detail">
+          <el-table :data="seriesDesc" size="small" max-height="320" empty-text="这段时间没有数据">
+            <el-table-column prop="at" label="时刻" width="140" />
+            <el-table-column prop="requests" label="请求" width="90" />
+            <el-table-column prop="errors" label="异常" width="90" />
+            <el-table-column prop="timeouts" label="超时" width="90" />
+            <el-table-column prop="flagged" label="疑似冻结" width="100" />
+            <el-table-column label="平均延时" width="110">
+              <template #default="{ row }">{{ row.avgMs || 0 }} ms</template>
+            </el-table-column>
+            <el-table-column label="最大延时" width="110">
+              <template #default="{ row }">{{ row.maxMs || 0 }} ms</template>
+            </el-table-column>
+          </el-table>
+        </div>
+      </el-collapse-transition>
     </el-card>
 
     <el-row :gutter="12" class="mt">
@@ -277,4 +319,7 @@ function outcomeLabel(value) {
 .picker-footer { border-top: 1px solid #ebeef5; padding-top: 8px; margin-top: 4px; text-align: right; }
 .clickable { cursor: pointer; transition: border-color .15s, box-shadow .15s; }
 .clickable:hover { border-color: #409eff; box-shadow: 0 2px 8px rgba(64, 158, 255, .15); }
+/* 七个跨度在窄屏放不下一行，允许换行，不要横向滚动条 */
+.range-switch { flex-wrap: wrap; }
+.detail { margin-top: 12px; }
 </style>
