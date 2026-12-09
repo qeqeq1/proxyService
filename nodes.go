@@ -40,6 +40,9 @@ const (
 	nodeFreezeResetAfter = time.Hour
 	// 节点队列满时最多等这么久，超过才算失败。
 	nodeQueueWait = 10 * time.Second
+	// controller 秒回「多出口关闭」时，agent 自己补的最小间隔。
+	// 新 controller 会把请求挂满一个轮询周期，只有老 controller 才需要这一兜。
+	agentIdlePollGap = 10 * time.Second
 )
 
 // agentTask 是 controller 下发给 agent 的一次请求。
@@ -463,15 +466,26 @@ func (r *nodeRegistry) UnbindNode(nodeID string) {
 }
 
 // Remove 立即移除一个节点并清掉指向它的粘性关系。
+//
+// 必须连隧道一起关掉。只把节点对象从表里删掉、留着会话不动的话，agent 那边
+// 连接好好的，它不会重连；controller 这边节点已经没了，这条隧道永远不会再被
+// 使用，直到进程重启或 agent 自己因为别的原因断线。
 func (r *nodeRegistry) Remove(nodeID string) {
 	r.mu.Lock()
+	node := r.nodes[nodeID]
 	delete(r.nodes, nodeID)
-	for session, node := range r.sticky {
-		if node == nodeID {
+	for session, id := range r.sticky {
+		if id == nodeID {
 			delete(r.sticky, session)
 		}
 	}
 	r.mu.Unlock()
+
+	// 关闭放在锁外：Close 会让 serveTunnel 返回，那条路径要拿 node.mu，
+	// 在这里持着 r.mu 等它会多一层没必要的等待。
+	if node != nil {
+		node.closeTunnel()
+	}
 }
 
 // Cleanup 移除长时间没心跳的节点。
@@ -481,7 +495,11 @@ func (r *nodeRegistry) Cleanup(now time.Time) []string {
 	var removed []string
 	for id, node := range r.nodes {
 		node.mu.Lock()
-		stale := now.Sub(node.LastSeen) > nodeIdleTTL
+		// 有活隧道就说明 agent 还在线。LastSeen 只在心跳和实际派发时更新，
+		// 一台没流量的节点会被判成失联；这时删掉节点对象会把它正在用的
+		// 隧道一起孤立——agent 那边不报错，于是永远不会重连。
+		liveTunnel := node.tunnel != nil && !node.tunnel.IsClosed()
+		stale := now.Sub(node.LastSeen) > nodeIdleTTL && !liveTunnel
 		node.mu.Unlock()
 		if stale {
 			delete(r.nodes, id)
