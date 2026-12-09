@@ -61,10 +61,14 @@ func (s *proxyServer) handleAgentTunnel(w http.ResponseWriter, r *http.Request) 
 	}
 	// 鉴权通过就保证注册表里有这个节点。断线重连时节点可能刚被清理掉，
 	// 若这里查不到就直接关会话，agent 会陷进「连上就断」的循环。
-	if _, err := s.nodes.Register(nodeID, token, r.Header.Get("X-Node-Version"), requestIP(r)); err != nil {
+	registered, err := s.nodes.Register(nodeID, token, r.Header.Get("X-Node-Version"), requestIP(r))
+	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
 		return
 	}
+	// 启用状态要在这里同步一次：被禁用的节点也能建隧道（禁用说的是不派任务，
+	// 不是不许上线），但必须立刻进入不选路的状态，不能等下一次心跳。
+	s.applyNodeLimits(registered)
 
 	var conn net.Conn
 	switch {

@@ -191,7 +191,13 @@ func (d *nodeDirectory) Delete(id string) error {
 	return nil
 }
 
-// Authenticate 校验节点是否允许上线以及令牌是否匹配。
+// Authenticate 校验节点令牌是否匹配。
+//
+// 这里**不**判断启用状态。禁用是调度层面的意思（不派任务、不进选路），
+// 不是身份层面的：在这一步返回「节点已被禁用」会让 agent 的每次心跳和每次
+// 隧道重连都拿到 401，而重试并不能让它变好，于是一直重试下去。
+// 实测一台被禁用的节点每天产生 2600 行 401，把 nginx 访问日志刷满。
+// 禁用状态由 applyNodeLimits 同步到 node.Disabled，调度时直接跳过。
 func (d *nodeDirectory) Authenticate(id, token string) (*nodeRecord, error) {
 	d.mu.Lock()
 	record, ok := d.records[id]
@@ -203,9 +209,6 @@ func (d *nodeDirectory) Authenticate(id, token string) (*nodeRecord, error) {
 
 	if !ok {
 		return nil, errors.New("节点未在后台登记")
-	}
-	if !copied.Enabled {
-		return nil, errors.New("节点已被禁用")
 	}
 	if subtle.ConstantTimeCompare([]byte(hashNodeToken(token)), []byte(copied.TokenHash)) != 1 {
 		return nil, errors.New("节点令牌不正确")
