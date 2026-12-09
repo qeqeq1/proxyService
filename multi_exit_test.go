@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // 开关关闭时 agent 照常上线，但领不到任务，只收到心跳。
@@ -13,7 +14,7 @@ func TestAgentPollDisabledWhenMultiExitOff(t *testing.T) {
 	if _, err := registry.Register("n1", "tok", "v0.1.8", ""); err != nil {
 		t.Fatal(err)
 	}
-	server := &proxyServer{nodes: registry, agentToken: "tok"}
+	server := &proxyServer{nodes: registry, agentToken: "tok", pollWait: 20 * time.Millisecond}
 	server.multiExit.Store(false)
 
 	recorder := httptest.NewRecorder()
@@ -30,6 +31,31 @@ func TestAgentPollDisabledWhenMultiExitOff(t *testing.T) {
 	}
 	if strings.Contains(body, `"task"`) {
 		t.Fatalf("关闭时不应派发任务，实际 %s", body)
+	}
+}
+
+// 关闭状态下也不能秒回：agent 拿到响应就再问一次，秒回等于让它空转。
+func TestAgentPollDisabledStillWaits(t *testing.T) {
+	registry := newNodeRegistry()
+	if _, err := registry.Register("n1", "tok", "v0.1.8", ""); err != nil {
+		t.Fatal(err)
+	}
+	const wait = 150 * time.Millisecond
+	server := &proxyServer{nodes: registry, agentToken: "tok", pollWait: wait}
+	server.multiExit.Store(false)
+
+	started := time.Now()
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest("POST", "/__agent__/poll", strings.NewReader(
+		`{"nodeId":"n1","token":"tok","version":"v0.1.8"}`))
+	server.handleAgentPoll(recorder, request)
+	elapsed := time.Since(started)
+
+	if elapsed < wait {
+		t.Fatalf("关闭状态下等了 %s，应当至少挂住 %s", elapsed, wait)
+	}
+	if !strings.Contains(recorder.Body.String(), `"disabled":true`) {
+		t.Fatalf("响应应带 disabled，实际 %s", recorder.Body.String())
 	}
 }
 

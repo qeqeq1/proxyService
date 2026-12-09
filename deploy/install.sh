@@ -123,7 +123,10 @@ install_binary() {
 		echo "先在仓库里执行 ./deploy/build.sh，或用 --binary 指定路径。" >&2
 		exit 1
 	fi
-	install -d -m 0755 "$INSTALL_DIR"
+	# 目录必须让运行用户可写：自更新要在同目录里创建 <binary>.new 再 rename。
+	# 只把路径写进 systemd 的 ReadWritePaths 不够，文件系统权限也得对得上，
+	# 否则 agent 收到升级指令、下载校验都成功，最后一步替换二进制报权限错误。
+	install -d -m 0775 -o root -g "$RUN_USER" "$INSTALL_DIR"
 	# 已有版本先留一份，升级出问题可以直接改回来。
 	if [ -f "${INSTALL_DIR}/${APP}" ]; then
 		cp -f "${INSTALL_DIR}/${APP}" "${INSTALL_DIR}/${APP}.prev" 2>/dev/null || true

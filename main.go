@@ -110,7 +110,10 @@ type proxyServer struct {
 	// agent 也可以先上线待命。关闭时 agent 的 poll 返回 disabled，不会领到任务。
 	multiExit atomic.Bool
 	// failClosed 为真时，多出口打开但没有可用节点直接失败，不退回本机出口。
-	failClosed   atomic.Bool
+	failClosed atomic.Bool
+	// pollWait 覆盖 agent 长轮询的挂起时长，0 表示用 nodePollWait。
+	// 只给测试用：真实部署不需要调。
+	pollWait     time.Duration
 	updateMu     sync.Mutex
 	lastUpdate   cachedUpdate
 	artifactMu   sync.RWMutex
@@ -248,6 +251,20 @@ var version = "dev"
 // 留空时仍可通过 --update-pubkey 或配置库提供，两者都没有就拒绝安装升级包。
 var defaultUpdatePubKey = ""
 
+// agentUpdateKey 决定 agent 用哪个公钥验签：命令行与环境变量优先，
+// 都没有就用编译时注入的那份。
+//
+// 这一层回退必须有。CI 已经把公钥编进二进制，但早期版本只读了命令行参数，
+// 于是每个节点都要人工往 agent.env 里写一遍 PROXY_AGENT_UPDATE_PUBKEY，
+// 不写就永远报「未配置升级公钥，拒绝安装任何升级包」——升级指令能下发，
+// 包能下载，卡在最后一步验签。
+func agentUpdateKey(flagValue string) string {
+	if strings.TrimSpace(flagValue) != "" {
+		return flagValue
+	}
+	return defaultUpdatePubKey
+}
+
 func main() {
 	host := flag.String("host", "0.0.0.0", "listen host")
 	port := flag.Int("port", 8081, "listen port")
@@ -326,7 +343,7 @@ func main() {
 	if strings.EqualFold(*agentMode, "agent") {
 		agentCtx, stopAgent := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stopAgent()
-		publicKey, err := parseUpdatePublicKey(*agentUpdatePubKey)
+		publicKey, err := parseUpdatePublicKey(agentUpdateKey(*agentUpdatePubKey))
 		if err != nil {
 			log.Fatal(err)
 		}

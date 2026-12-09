@@ -205,13 +205,22 @@ func (s *proxyServer) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 
 	// 多出口开关关闭时节点照常上线（后台能看到它），但不领任务。
 	// 这样开关可以在后台随时打开，agent 不需要重启或重新注册。
+	//
+	// 不能立刻返回：agent 收到响应就马上再发一次，立刻返回等于让所有节点空转。
+	// 实测这种做法下单节点每分钟 1400 到 2500 次心跳，是正常值的数百倍，
+	// nginx 访问日志十几天涨到 629 MB。挂住一个轮询周期再回，
+	// 频率与正常心跳一致；开关打开后最多等一个周期就能领到任务。
+	timer := time.NewTimer(s.pollWaitFor())
+	defer timer.Stop()
+
 	if !s.multiExit.Load() {
-		writeJSON(w, http.StatusOK, agentPollResponse{Heartbeat: true, Disabled: true})
+		select {
+		case <-timer.C:
+			writeJSON(w, http.StatusOK, agentPollResponse{Heartbeat: true, Disabled: true})
+		case <-r.Context().Done():
+		}
 		return
 	}
-
-	timer := time.NewTimer(nodePollWait)
-	defer timer.Stop()
 
 	select {
 	case task := <-node.queue:
@@ -220,6 +229,14 @@ func (s *proxyServer) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, agentPollResponse{Heartbeat: true})
 	case <-r.Context().Done():
 	}
+}
+
+// pollWaitFor 返回长轮询挂起的时长。测试里把它调小，避免每条用例等 25 秒。
+func (s *proxyServer) pollWaitFor() time.Duration {
+	if s.pollWait > 0 {
+		return s.pollWait
+	}
+	return nodePollWait
 }
 
 // agentUpdateFor 在 agent 版本与 controller 期望不一致时返回升级指令。
@@ -342,6 +359,7 @@ func runAgentLoop(ctx context.Context, cfg agentConfig, runtime *agentRuntime, l
 	backoff := time.Second
 
 	for ctx.Err() == nil {
+		pollStarted := time.Now()
 		response, err := pollTask(ctx, pollClient, cfg)
 		if err != nil {
 			runtime.mu.Lock()
@@ -371,6 +389,13 @@ func runAgentLoop(ctx context.Context, cfg agentConfig, runtime *agentRuntime, l
 
 		// 隧道模式下 poll 只做心跳与升级指令，不再承载任务。
 		// 旧的 Task 分支保留为空，避免历史 controller 下发任务时 panic。
+		//
+		// controller 回「多出口关闭」却秒回，说明它没把请求挂住。这时不补间隔
+		// 就是忙轮询，单节点每分钟能打到两千多次。新 controller 会挂满一个
+		// 轮询周期，只有老版本需要这一兜。
+		if response.Disabled && time.Since(pollStarted) < time.Second {
+			sleepContext(ctx, agentIdlePollGap)
+		}
 	}
 	return ctx.Err()
 }
