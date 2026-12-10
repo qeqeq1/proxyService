@@ -173,7 +173,7 @@ func (s *proxyServer) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ip := requestIP(r)
+	ip := s.requestIP(r)
 
 	if r.Method == http.MethodPost {
 		if !s.loginGuard.allow(ip, time.Now()) {
@@ -235,7 +235,7 @@ func (s *proxyServer) handleAdminLoginAPI(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	ip := requestIP(r)
+	ip := s.requestIP(r)
 	if !s.loginGuard.allow(ip, time.Now()) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "尝试次数过多，请一分钟后再试"})
 		return

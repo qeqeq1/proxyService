@@ -179,7 +179,7 @@ func (s *proxyServer) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	node, err := s.nodes.Register(request.NodeID, request.Token, request.Version, requestIP(r))
+	node, err := s.nodes.Register(request.NodeID, request.Token, request.Version, s.requestIP(r))
 	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
 		return
@@ -613,13 +613,17 @@ func sleepContext(ctx context.Context, duration time.Duration) {
 	}
 }
 
-// requestIP 取调用方地址；agent 通常在反代后面，信任头开关与主流程共用。
-func requestIP(r *http.Request) string {
-	host := r.RemoteAddr
-	if index := strings.LastIndex(host, ":"); index > 0 {
-		host = host[:index]
+// requestIP 取调用方地址。
+//
+// 不能只读 RemoteAddr：controller 前面有一层 nginx，agent 的 poll 与隧道请求
+// 到这里时 RemoteAddr 恒为 127.0.0.1，节点表里所有节点的出口 IP 都会显示成
+// 回环地址，后台登录的失败计数也会把所有人算成同一个来源。统一走 clientIP，
+// 与请求日志用同一套 trustProxyHeaders 判定。
+func (s *proxyServer) requestIP(r *http.Request) string {
+	if s == nil {
+		return clientIP(r, false)
 	}
-	return host
+	return clientIP(r, s.trustProxyHeaders.Load())
 }
 
 // parseNodeURL 只用于日志里显示，避免把 token 打进日志。

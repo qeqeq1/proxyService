@@ -61,7 +61,7 @@ func (s *proxyServer) handleAgentTunnel(w http.ResponseWriter, r *http.Request) 
 	}
 	// 鉴权通过就保证注册表里有这个节点。断线重连时节点可能刚被清理掉，
 	// 若这里查不到就直接关会话，agent 会陷进「连上就断」的循环。
-	registered, err := s.nodes.Register(nodeID, token, r.Header.Get("X-Node-Version"), requestIP(r))
+	registered, err := s.nodes.Register(nodeID, token, r.Header.Get("X-Node-Version"), s.requestIP(r))
 	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
 		return
@@ -90,7 +90,7 @@ func (s *proxyServer) handleAgentTunnel(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	s.serveTunnel(conn, nodeID, r.Header.Get("X-Node-Version"), requestIP(r))
+	s.serveTunnel(conn, nodeID, r.Header.Get("X-Node-Version"), s.requestIP(r))
 }
 
 // hijackConnect 完成旧版 CONNECT 握手，返回脱离 HTTP 生命周期的连接。
