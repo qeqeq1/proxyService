@@ -26,7 +26,7 @@ const filtered = computed(() => {
       if (stateFilter.value === 'healthy' && tag !== '正常' && !tag.includes('降级')) return false
     }
     if (!key) return true
-    return [row.id, row.name, row.publicIp, row.version].some((v) => (v || '').toLowerCase().includes(key))
+    return [row.id, row.name, row.publicIp, row.region, row.version].some((v) => (v || '').toLowerCase().includes(key))
   })
 })
 
@@ -145,7 +145,7 @@ function hostLine(row) {
         <el-option label="未上线" value="offline" />
         <el-option label="隧道断开" value="broken" />
       </el-select>
-      <el-input v-model="keyword" placeholder="节点 ID、名称、出口 IP 或版本" clearable style="width: 260px" />
+      <el-input v-model="keyword" placeholder="节点 ID、名称、出口 IP、属地或版本" clearable style="width: 280px" />
       <span class="muted">隧道断开表示心跳正常但数据面未建立，请求会退回 controller 直连</span>
     </div>
 
@@ -166,6 +166,7 @@ function hostLine(row) {
           <template #default="{ row }">
             <div>{{ hostLine(row) }}</div>
             <div class="muted"><CopyText v-if="row.publicIp" :text="row.publicIp" /><span v-else>—</span></div>
+            <div v-if="row.region" class="muted region">{{ row.region }}</div>
           </template>
         </el-table-column>
         <el-table-column label="版本" width="100">
@@ -233,5 +234,6 @@ function hostLine(row) {
 
 <style scoped>
 .mb { margin-bottom: 12px; }
-.command { white-space: pre-wrap; word-break: break-all; background: #f5f7fa; padding: 10px; border-radius: 6px; }
+.command { white-space: pre-wrap; word-break: break-all; background: var(--el-fill-color-light); padding: 10px; border-radius: 6px; }
+.region { margin-top: 2px; }
 </style>

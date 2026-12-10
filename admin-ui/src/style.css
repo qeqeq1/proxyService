@@ -1,10 +1,20 @@
+/* 全站字体只认无衬线。Element Plus 的组件样式走 --el-font-family，
+   只改 body 的话，被 teleport 到 body 的弹层与下拉仍可能回落到浏览器默认的
+   衬线字体，所以变量和 body 两处都写。 */
+:root {
+  --el-font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans GB", "PingFang SC",
+    "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+}
 html, body, #app { height: 100%; margin: 0; }
+html { font-family: var(--el-font-family); }
 body {
   background: var(--el-bg-color-page, #f5f7fa);
   color: var(--el-text-color-primary);
-  font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: var(--el-font-family);
 }
-.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+/* 表单控件不继承字体，单独兜一层，避免个别浏览器回落到衬线。 */
+button, input, select, textarea { font-family: inherit; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 .page { padding: 16px; }
 .card-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
 .stat { background: var(--el-bg-color); border: 1px solid var(--el-border-color-light); border-radius: 8px; padding: 14px 16px; }

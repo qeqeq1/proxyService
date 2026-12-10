@@ -32,6 +32,7 @@ export const api = {
   status: () => get('status'),
   sessions: (params = {}) => get('sessions?' + new URLSearchParams(params).toString()),
   metrics: (range) => get('metrics?range=' + encodeURIComponent(range)),
+  insights: (range) => get('insights?range=' + encodeURIComponent(range)),
   nodes: () => get('nodes'),
   requests: (limit = 30) => get('requests?limit=' + limit),
   searchRequests: (params) => get('requests/search?' + new URLSearchParams(params).toString()),

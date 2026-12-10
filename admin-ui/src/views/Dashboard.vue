@@ -3,10 +3,13 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api'
 import { usePolling } from '../usePolling'
+import BarList from '../components/BarList.vue'
+import DonutChart from '../components/DonutChart.vue'
 import LineChart from '../components/LineChart.vue'
 
 const status = ref({})
 const metrics = ref({})
+const insights = ref({})
 const system = ref({})
 const nodes = ref([])
 const range = ref('1h')
@@ -44,10 +47,74 @@ const errors = computed(() => metrics.value.totalErrors ?? 0)
 const errorRate = computed(() => (total.value > 0 ? (errors.value * 100) / total.value : 0))
 const events = computed(() => metrics.value.events || [])
 const series = computed(() => metrics.value.series || [])
-const targets = computed(() => metrics.value.targets || [])
-const outcomes = computed(() => Object.entries(metrics.value.outcomes || {}).sort((a, b) => b[1] - a[1]))
 const freezeRecent = computed(() => status.value.freezeRecent ?? 0)
 const storeError = computed(() => store.value.lastErr || '')
+
+// —— 图表数据 ——
+// 延时分位趋势与请求趋势共用同一份 seriesPoint，只是换几个字段画线。
+const latencySeries = [
+  { key: 'p50', label: 'p50', color: '#67c23a' },
+  { key: 'p95', label: 'p95', color: '#e6a23c' },
+  { key: 'maxMs', label: '最大', color: '#f56c6c' }
+]
+const latencyExtra = [{ key: 'requests', label: '请求' }]
+
+// 状态码固定顺序与配色：红黄绿要和直觉一致，不能按数量排序。
+const STATUS_ORDER = ['2xx', '3xx', '4xx', '5xx', 'none', 'other']
+const STATUS_COLORS = {
+  '2xx': '#67c23a',
+  '3xx': '#909399',
+  '4xx': '#e6a23c',
+  '5xx': '#f56c6c',
+  none: '#9a8ae6',
+  other: '#cfd3dc'
+}
+
+const statusSlices = computed(() => {
+  const rows = insights.value.statuses || []
+  const sorted = [...rows].sort(
+    (a, b) => STATUS_ORDER.indexOf(a.key) - STATUS_ORDER.indexOf(b.key)
+  )
+  return sorted.map((row) => ({
+    label: row.label || row.key,
+    value: row.count,
+    color: STATUS_COLORS[row.key]
+  }))
+})
+
+const nodeRows = computed(() =>
+  (insights.value.nodes || []).map((row) => ({
+    label: row.label || row.key,
+    value: row.count,
+    secondary: row.errors,
+    note: `平均 ${row.avgMs} ms，最大 ${row.maxMs} ms`
+  }))
+)
+
+const outcomeRows = computed(() =>
+  (insights.value.outcomes || []).map((row) => ({
+    label: outcomeLabel(row.key),
+    value: row.count,
+    note: `平均 ${row.avgMs} ms`
+  }))
+)
+
+const accountRows = computed(() =>
+  (insights.value.accounts || []).map((row) => ({
+    label: row.key,
+    value: row.count,
+    secondary: row.errors
+  }))
+)
+
+const hostRows = computed(() =>
+  (insights.value.hosts || []).map((row) => ({
+    label: row.key,
+    value: row.count,
+    secondary: row.errors,
+    note: `平均 ${row.avgMs} ms`
+  }))
+)
 
 // 平均 QPS：当前时间范围里的请求数除以秒数。
 const qps = computed(() => {
@@ -138,9 +205,16 @@ function resetCards() {
 
 async function load() {
   try {
-    const [s, m, sys, n] = await Promise.all([api.status(), api.metrics(range.value), api.system(), api.nodes()])
+    const [s, m, ins, sys, n] = await Promise.all([
+      api.status(),
+      api.metrics(range.value),
+      api.insights(range.value),
+      api.system(),
+      api.nodes()
+    ])
     status.value = s
     metrics.value = m
+    insights.value = ins || {}
     system.value = sys || {}
     nodes.value = n.nodes || []
     error.value = ''
@@ -247,33 +321,76 @@ function outcomeLabel(value) {
     </el-card>
 
     <el-row :gutter="12" class="mt">
-      <el-col :md="14" :xs="24">
+      <el-col :md="14" :xs="24" class="chart-col">
         <el-card shadow="never">
-          <template #header>上游目标</template>
-          <el-table :data="targets" size="small" empty-text="还没有数据">
-            <el-table-column prop="host" label="目标" min-width="180" show-overflow-tooltip />
-            <el-table-column prop="requests" label="请求" width="90" />
-            <el-table-column prop="errors" label="异常" width="90" />
-            <el-table-column label="需重登" width="90">
-              <template #default="{ row }">{{ row.flagged || 0 }}</template>
-            </el-table-column>
-            <el-table-column label="最后状态" width="100">
-              <template #default="{ row }">{{ row.lastStatus || '—' }}</template>
-            </el-table-column>
-          </el-table>
+          <template #header>
+            <div class="card-head">
+              <span>延时分位趋势</span>
+              <span class="muted">单位毫秒，按档位估算</span>
+            </div>
+          </template>
+          <LineChart :points="series" :series="latencySeries" :extra="latencyExtra" :height="170" />
         </el-card>
       </el-col>
-      <el-col :md="10" :xs="24">
+      <el-col :md="10" :xs="24" class="chart-col">
         <el-card shadow="never">
-          <template #header>异常分类</template>
-          <el-table :data="outcomes" size="small" empty-text="还没有数据">
-            <el-table-column label="类型" min-width="140">
-              <template #default="{ row }">{{ outcomeLabel(row[0]) }}</template>
-            </el-table-column>
-            <el-table-column label="次数" width="100">
-              <template #default="{ row }">{{ row[1] }}</template>
-            </el-table-column>
-          </el-table>
+          <template #header>
+            <div class="card-head">
+              <span>状态码分布</span>
+              <span class="muted">{{ rangeLabel }}</span>
+            </div>
+          </template>
+          <DonutChart :slices="statusSlices" :size="150" center-label="请求" empty-text="这段时间没有请求" />
+        </el-card>
+      </el-col>
+    </el-row>
+
+    <el-row :gutter="12">
+      <el-col :md="12" :xs="24" class="chart-col">
+        <el-card shadow="never">
+          <template #header>
+            <div class="card-head">
+              <span>出口节点分布</span>
+              <span class="muted">红色段为异常</span>
+            </div>
+          </template>
+          <BarList :rows="nodeRows" unit=" 次" empty-text="这段时间没有请求" />
+        </el-card>
+      </el-col>
+      <el-col :md="12" :xs="24" class="chart-col">
+        <el-card shadow="never">
+          <template #header>
+            <div class="card-head">
+              <span>异常原因分类</span>
+              <span class="muted">{{ rangeLabel }}</span>
+            </div>
+          </template>
+          <BarList :rows="outcomeRows" unit=" 次" color="#f56c6c" empty-text="这段时间没有异常" />
+        </el-card>
+      </el-col>
+    </el-row>
+
+    <el-row :gutter="12">
+      <el-col :md="12" :xs="24" class="chart-col">
+        <el-card shadow="never">
+          <template #header>
+            <div class="card-head">
+              <span>学号 Top 12</span>
+              <span class="muted">按请求数，红色段为异常</span>
+            </div>
+          </template>
+          <BarList :rows="accountRows" unit=" 次" empty-text="这段时间没有请求" />
+        </el-card>
+      </el-col>
+      <el-col :md="12" :xs="24" class="chart-col">
+        <el-card shadow="never">
+          <template #header>
+            <div class="card-head">
+              <span>目标 Top 12</span>
+              <span class="muted">按请求数，红色段为异常</span>
+            </div>
+          </template>
+          <BarList :rows="hostRows" unit=" 次" empty-text="这段时间没有请求" />
         </el-card>
       </el-col>
     </el-row>
@@ -322,4 +439,7 @@ function outcomeLabel(value) {
 /* 七个跨度在窄屏放不下一行，允许换行，不要横向滚动条 */
 .range-switch { flex-wrap: wrap; }
 .detail { margin-top: 12px; }
+/* 栅格折行时（窄屏）上下留白，横排时只在卡片下方留一段 */
+.chart-col { margin-bottom: 12px; }
+.card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 </style>

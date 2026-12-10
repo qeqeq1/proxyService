@@ -3,17 +3,30 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 const props = defineProps({
   points: { type: Array, default: () => [] },
-  height: { type: Number, default: 170 }
+  // 需要画的序列。缺省是请求趋势那一组，延时趋势之类的图表自己传。
+  series: {
+    type: Array,
+    default: () => [
+      { key: 'requests', label: '请求', color: '#409eff' },
+      { key: 'errors', label: '异常', color: '#f56c6c' }
+    ]
+  },
+  // 只在悬停提示里出现的字段，不画线。
+  extra: {
+    type: Array,
+    default: () => [
+      { key: 'timeouts', label: '超时' },
+      { key: 'flagged', label: '疑似冻结' },
+      { key: 'avgMs', label: '平均延时', unit: ' ms' },
+      { key: 'maxMs', label: '最大延时', unit: ' ms' }
+    ]
+  },
+  height: { type: Number, default: 170 },
+  emptyText: { type: String, default: '这段时间没有请求' }
 })
 
-// 两个序列共用纵轴。异常数比请求数小一个量级，用独立刻度会把异常线压到
+// 多个序列共用纵轴。异常数比请求数小一个量级，用独立刻度会把异常线压到
 // 贴着横轴的位置，看不出来波动，所以这里保持同一刻度。
-const SERIES = [
-  { key: 'requests', label: '请求', color: '#409eff' },
-  { key: 'errors', label: '异常', color: '#f56c6c' }
-]
-
-// 被点掉的序列。至少要留一条：全关掉之后图是空的，会让人以为没数据。
 const hidden = ref([])
 
 const width = ref(900)
@@ -53,7 +66,7 @@ const plot = computed(() => {
   }
 })
 
-const visible = computed(() => SERIES.filter((s) => !hidden.value.includes(s.key)))
+const visible = computed(() => props.series.filter((s) => !hidden.value.includes(s.key)))
 
 const values = computed(() =>
   visible.value.map((s) => props.points.map((p) => Number(p[s.key]) || 0))
@@ -142,8 +155,27 @@ const hover = computed(() => {
 
 const tooltipLeft = computed(() => {
   if (!hover.value) return 0
-  const boxWidth = 172
+  const boxWidth = 176
   return Math.min(Math.max(hover.value.x + 12, 4), Math.max(4, width.value - boxWidth - 4))
+})
+
+// 提示行：先画出来的序列，再补只出现在提示里的字段。
+const tooltipRows = computed(() => {
+  if (!hover.value) return []
+  const point = hover.value.point
+  const rows = visible.value.map((s) => ({
+    key: 's-' + s.key,
+    label: s.label,
+    value: (Number(point[s.key]) || 0) + (s.unit || '')
+  }))
+  for (const item of props.extra) {
+    rows.push({
+      key: 'e-' + item.key,
+      label: item.label,
+      value: (Number(point[item.key]) || 0) + (item.unit || '')
+    })
+  }
+  return rows
 })
 
 function onMove(event) {
@@ -166,11 +198,13 @@ function toggle(key) {
     hidden.value.splice(index, 1)
     return
   }
-  if (hidden.value.length >= SERIES.length - 1) return
+  if (hidden.value.length >= props.series.length - 1) return
   hidden.value.push(key)
 }
 
-const empty = computed(() => props.points.every((p) => !p.requests && !p.errors))
+const empty = computed(() =>
+  props.points.every((point) => props.series.every((s) => !Number(point[s.key])))
+)
 </script>
 
 <template>
@@ -236,26 +270,23 @@ const empty = computed(() => props.points.every((p) => !p.requests && !p.errors)
 
     <div v-if="hover" class="tip" :style="{ left: tooltipLeft + 'px' }">
       <div class="tip-at">{{ hover.point.at || hover.point.minute }}</div>
-      <div class="tip-row"><span>请求</span><b>{{ hover.point.requests || 0 }}</b></div>
-      <div class="tip-row"><span>异常</span><b>{{ hover.point.errors || 0 }}</b></div>
-      <div class="tip-row"><span>超时</span><b>{{ hover.point.timeouts || 0 }}</b></div>
-      <div class="tip-row"><span>疑似冻结</span><b>{{ hover.point.flagged || 0 }}</b></div>
-      <div class="tip-row"><span>平均延时</span><b>{{ hover.point.avgMs || 0 }} ms</b></div>
-      <div class="tip-row"><span>最大延时</span><b>{{ hover.point.maxMs || 0 }} ms</b></div>
+      <div v-for="row in tooltipRows" :key="row.key" class="tip-row">
+        <span>{{ row.label }}</span><b>{{ row.value }}</b>
+      </div>
     </div>
 
-    <div v-if="empty" class="empty muted">这段时间没有请求</div>
+    <div v-if="empty" class="empty muted">{{ emptyText }}</div>
 
     <div class="legend">
       <span
-        v-for="line in SERIES"
-        :key="line.key"
+        v-for="item in series"
+        :key="item.key"
         class="legend-item"
-        :class="{ off: hidden.includes(line.key) }"
-        @click="toggle(line.key)"
+        :class="{ off: hidden.includes(item.key) }"
+        @click="toggle(item.key)"
       >
-        <i :style="{ background: line.color }" />{{ line.label }}
-        <em v-if="!hidden.includes(line.key)">峰值 {{ lines.find((l) => l.key === line.key)?.peak ?? 0 }}</em>
+        <i :style="{ background: item.color }" />{{ item.label }}
+        <em v-if="!hidden.includes(item.key)">峰值 {{ lines.find((l) => l.key === item.key)?.peak ?? 0 }}</em>
       </span>
       <span class="muted">悬停查看明细</span>
     </div>
@@ -289,7 +320,7 @@ const empty = computed(() => props.points.every((p) => !p.requests && !p.errors)
 .tip {
   position: absolute;
   top: 8px;
-  width: 172px;
+  width: 176px;
   padding: 6px 8px;
   background: var(--el-bg-color-overlay);
   border: 1px solid var(--el-border-color-light);

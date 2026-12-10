@@ -47,7 +47,7 @@ async function submit() {
 </template>
 
 <style scoped>
-.login-wrap { height: 100%; display: flex; align-items: center; justify-content: center; background: #f5f7fa; }
+.login-wrap { height: 100%; display: flex; align-items: center; justify-content: center; background: var(--el-bg-color-page); }
 .login-card { width: 340px; background: #fff; border: 1px solid #e4e7ed; border-radius: 10px; padding: 28px 24px; }
 h1 { font-size: 18px; margin: 0 0 4px; }
 .muted { color: #909399; margin: 0 0 18px; font-size: 13px; }

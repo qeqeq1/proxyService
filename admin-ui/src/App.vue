@@ -117,7 +117,7 @@ onUnmounted(() => window.removeEventListener('resize', onResize))
 <style scoped>
 .layout { height: 100%; }
 .aside { background: var(--el-bg-color); border-right: 1px solid var(--el-border-color-light); }
-.brand { height: 56px; display: flex; align-items: center; padding: 0 18px; font-weight: 600; color: #303133; }
+.brand { height: 56px; display: flex; align-items: center; padding: 0 18px; font-weight: 600; color: var(--el-text-color-primary); }
 .menu { border-right: none; }
 .header { display: flex; align-items: center; gap: 10px; background: var(--el-bg-color); border-bottom: 1px solid var(--el-border-color-light); }
 .title { font-weight: 600; }

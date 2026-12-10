@@ -18,9 +18,11 @@ type adminNode struct {
 	Online  bool   `json:"online"`
 	// Tunnel 是数据面隧道。Online 只代表 agent 在轮询心跳，
 	// 隧道断了照样 online，但请求会退回 controller 直连。
-	Tunnel    bool   `json:"tunnel"`
-	State     string `json:"state,omitempty"`
-	PublicIP  string `json:"publicIp,omitempty"`
+	Tunnel   bool   `json:"tunnel"`
+	State    string `json:"state,omitempty"`
+	PublicIP string `json:"publicIp,omitempty"`
+	// Region 是 publicIp 的属地，由 pconline 查得，缺失时为空。
+	Region    string `json:"region,omitempty"`
 	Version   string `json:"version,omitempty"`
 	RateLimit int    `json:"rateLimit,omitempty"`
 	// Weight 是容量权重，MaxTasks 是并发上限，都由后台人工指定。
@@ -40,7 +42,13 @@ func (s *proxyServer) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"nodes": s.adminNodeRows()})
+	rows := s.adminNodeRows()
+	// 属地在 handler 里补，不放进 adminNodeRows：那里是纯数据合并，
+	// 混进一次外部查询会让单元测试有网络依赖。
+	for index := range rows {
+		rows[index].Region = adminGeo.lookup(rows[index].PublicIP)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"nodes": rows})
 }
 
 // adminNodeRows 把在线节点与节点目录合并成后台表格的行。

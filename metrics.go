@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"math"
 	"net/url"
 	"regexp"
 	"sort"
@@ -19,6 +20,10 @@ const (
 	// 延时样本用固定大小环形缓冲：算 p50/p95 需要原始值，
 	// 但没必要留全部请求，512 条足够稳。
 	latencySampleSize = 512
+	// 每个时间桶额外带一份延时直方图，用来画分位趋势。
+	// 环形缓冲只有一份全局的，看不出「哪段时间变慢了」；逐桶存原始样本又太占内存，
+	// 所以按下面的分档计数，桶内分位由直方图估算（常用区间误差不超过一个档宽）。
+	latencyBandCount = 19
 	// 目标维度最多记这么多个 host，防止被随机域名撑爆。
 	maxTrackedTargets = 64
 	// 异常明细只留最近这么多条，够定位问题又不会无限增长。
@@ -34,6 +39,50 @@ type metricBucket struct {
 	Flagged    int
 	LatencySum int64
 	LatencyMax int64
+	// Lat 是延时直方图，下标对应 latencyBandEdges 的档位。
+	Lat [latencyBandCount]int32
+}
+
+// latencyBandEdges 是各档的下界（毫秒）。最后一档是 15000 以上，不设上界。
+// 低延时区间切得细，方便看清长尾；高延时区间切得粗，反正只是趋势参考。
+var latencyBandEdges = [latencyBandCount]int64{
+	0, 20, 40, 60, 80, 100, 150, 200, 300, 400, 600, 800, 1200, 1600, 2400, 3200, 5000, 8000, 15000,
+}
+
+// latencyBand 返回耗时所属的档位下标。
+func latencyBand(millis int64) int {
+	for index := latencyBandCount - 1; index > 0; index-- {
+		if millis >= latencyBandEdges[index] {
+			return index
+		}
+	}
+	return 0
+}
+
+// bucketPercentile 用桶内直方图估算分位值。
+//
+// 命中某一档时取该档的中点；最后一档没有上界，退回桶里的实测最大值。
+func bucketPercentile(bucket *metricBucket, ratio float64) int64 {
+	var total int
+	for _, count := range bucket.Lat {
+		total += int(count)
+	}
+	if total == 0 {
+		return 0
+	}
+	target := int(math.Ceil(ratio * float64(total)))
+	cumulative := 0
+	for index, count := range bucket.Lat {
+		cumulative += int(count)
+		if cumulative < target {
+			continue
+		}
+		if index == latencyBandCount-1 {
+			return bucket.LatencyMax
+		}
+		return (latencyBandEdges[index] + latencyBandEdges[index+1]) / 2
+	}
+	return bucket.LatencyMax
 }
 
 // errorEvent 是一条异常/被拦的明细。
@@ -115,6 +164,7 @@ func (m *metrics) observe(outcome, account, host, path, node string, status int,
 		if elapsed > bucket.LatencyMax {
 			bucket.LatencyMax = elapsed
 		}
+		bucket.Lat[latencyBand(elapsed)]++
 		if outcome != "ok" {
 			bucket.Errors++
 		}
@@ -248,6 +298,9 @@ type seriesPoint struct {
 	Flagged  int    `json:"flagged"`
 	AvgMs    int64  `json:"avgMs"`
 	MaxMs    int64  `json:"maxMs"`
+	// P50/P95 由桶内直方图估算，用于画分位趋势。
+	P50 int64 `json:"p50"`
+	P95 int64 `json:"p95"`
 }
 
 type latencyStats struct {
@@ -311,6 +364,8 @@ func (m *metrics) snapshot(rangeKey string) metricsSnapshot {
 			point.Flagged = bucket.Flagged
 			point.AvgMs = bucket.LatencySum / int64(bucket.Requests)
 			point.MaxMs = bucket.LatencyMax
+			point.P50 = bucketPercentile(&bucket, 0.50)
+			point.P95 = bucketPercentile(&bucket, 0.95)
 		}
 		totalReqs += int64(point.Requests)
 		totalErrors += int64(point.Errors)
