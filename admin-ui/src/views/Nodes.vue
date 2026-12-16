@@ -26,7 +26,7 @@ const filtered = computed(() => {
       if (stateFilter.value === 'healthy' && tag !== '正常' && !tag.includes('降级')) return false
     }
     if (!key) return true
-    return [row.id, row.name, row.publicIp, row.region, row.version].some((v) => (v || '').toLowerCase().includes(key))
+    return [row.id, row.name, row.publicIp, row.region, row.version, row.host?.hostname].some((v) => (v || '').toLowerCase().includes(key))
   })
 })
 
@@ -123,14 +123,34 @@ async function copyCommand() {
   }
 }
 
-function hostLine(row) {
+function formatMB(mb) {
+  if (mb == null) return '—'
+  if (mb >= 1024) return `${(mb / 1024).toFixed(1)}G`
+  return `${Math.round(mb)}M`
+}
+
+function formatRate(kbps) {
+  if (kbps == null) return '—'
+  if (kbps >= 1024) return `${(kbps / 1024).toFixed(1)} MB/s`
+  return `${kbps < 10 ? kbps.toFixed(1) : Math.round(kbps)} KB/s`
+}
+
+function hostTitle(row) {
+  return row.host?.hostname || ''
+}
+
+// 字段名与 Go 侧 hostInfo 的 json tag 一致（cpuPercent / memUsedMb / netRxKBps）。
+function hostMetrics(row) {
   const host = row.host
-  if (!host) return '—'
+  if (!host) return ''
   const parts = []
-  if (host.hostname) parts.push(host.hostname)
-  if (host.cpu != null) parts.push(`CPU ${host.cpu.toFixed(0)}%`)
-  if (host.memTotal) parts.push(`内存 ${(host.memUsed / 1024 / 1024 / 1024).toFixed(1)}G/${(host.memTotal / 1024 / 1024 / 1024).toFixed(1)}G`)
-  return parts.join(' · ') || '—'
+  if (typeof host.cpuPercent === 'number') parts.push(`CPU ${Math.round(host.cpuPercent)}%`)
+  if (host.memTotalMb) parts.push(`内存 ${formatMB(host.memUsedMb || 0)}/${formatMB(host.memTotalMb)}`)
+  if (host.diskTotalMb) parts.push(`磁盘 ${formatMB(host.diskUsedMb || 0)}/${formatMB(host.diskTotalMb)}`)
+  if (typeof host.netRxKBps === 'number' || typeof host.netTxKBps === 'number') {
+    parts.push(`↓${formatRate(host.netRxKBps || 0)} ↑${formatRate(host.netTxKBps || 0)}`)
+  }
+  return parts.join(' · ')
 }
 </script>
 
@@ -162,9 +182,10 @@ function hostLine(row) {
             <el-tag :type="stateTag(row).type" size="small" effect="light">{{ stateTag(row).label }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="主机" min-width="220">
+        <el-table-column label="主机" min-width="320">
           <template #default="{ row }">
-            <div>{{ hostLine(row) }}</div>
+            <div v-if="hostTitle(row)">{{ hostTitle(row) }}</div>
+            <div v-if="hostMetrics(row)" class="muted metrics">{{ hostMetrics(row) }}</div>
             <div class="muted"><CopyText v-if="row.publicIp" :text="row.publicIp" /><span v-else>—</span></div>
             <div v-if="row.region" class="muted region">{{ row.region }}</div>
           </template>
@@ -235,5 +256,6 @@ function hostLine(row) {
 <style scoped>
 .mb { margin-bottom: 12px; }
 .command { white-space: pre-wrap; word-break: break-all; background: var(--el-fill-color-light); padding: 10px; border-radius: 6px; }
+.metrics { margin-top: 2px; }
 .region { margin-top: 2px; }
 </style>
